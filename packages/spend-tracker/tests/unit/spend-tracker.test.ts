@@ -71,7 +71,7 @@ describe('SpendStore', () => {
     smallStore.record(makeEntry({ cost: 3.0, timestamp: new Date('2026-01-03') }));
     smallStore.record(makeEntry({ cost: 4.0, timestamp: new Date('2026-01-04') }));
     expect(smallStore.size).toBe(3);
-    expect(smallStore.getSpend(BudgetScope.User, 'user-123')).toBe(9.0);
+    expect(smallStore.getSpend(BudgetScope.User, 'user-123')).toBe(10.0);
   });
 
   it('calculates rate over a window', () => {

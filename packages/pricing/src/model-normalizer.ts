@@ -9,8 +9,11 @@ export class ModelNormalizer {
     this.registerAlias('anthropic', 'claude-3-opus', 'claude-opus-4-1');
     this.registerAlias('anthropic', 'claude-3-sonnet', 'claude-sonnet-4');
     this.registerAlias('anthropic', 'claude-3-haiku', 'claude-haiku-3-5');
-    this.registerAlias('openai', 'gpt-4o', 'gpt-4-turbo');
-    this.registerAlias('openai', 'gpt-4o-mini', 'gpt-4-mini');
+    this.registerAlias('openai', 'gpt-4.1-2025-04-14', 'gpt-4.1');
+    this.registerAlias('openai', 'gpt-4.1-mini-2025-04-14', 'gpt-4.1-mini');
+    this.registerAlias('openai', 'gpt-4o-2024-08-06', 'gpt-4o');
+    this.registerAlias('openai', 'gpt-4o-2024-11-20', 'gpt-4o');
+    this.registerAlias('openai', 'gpt-4o-mini-2024-07-18', 'gpt-4o-mini');
   }
 
   registerAlias(provider: string, alias: string, canonical: string): void {

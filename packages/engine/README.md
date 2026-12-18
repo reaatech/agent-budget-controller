@@ -240,10 +240,10 @@ controller.on('threshold-breach', (event) => {
 
 The controller throws typed errors from `@reaatech/agent-budget-types`:
 
-| Error | When |
-|-------|------|
-| `BudgetExceededError` | A check or record exceeds the hard cap |
-| `BudgetValidationError` | Invalid budget definition or scope |
+| Error                   | When                                   |
+| ----------------------- | -------------------------------------- |
+| `BudgetExceededError`   | A check or record exceeds the hard cap |
+| `BudgetValidationError` | Invalid budget definition or scope     |
 
 Check results before recording:
 

@@ -165,8 +165,8 @@ if (routed.blocked) {
 
 ## Error Handling
 
-| Error | When |
-|-------|------|
+| Error                 | When                                                     |
+| --------------------- | -------------------------------------------------------- |
 | `BudgetExceededError` | All models exceed the remaining budget (`blocked: true`) |
 
 ```typescript
@@ -174,7 +174,10 @@ const result = strategy.select({ models });
 
 if (result.blocked) {
   throw new BudgetExceededError({
-    scope: { scopeType: request.scopeType ?? defaultScope, scopeKey: request.scopeKey ?? 'default' },
+    scope: {
+      scopeType: request.scopeType ?? defaultScope,
+      scopeKey: request.scopeKey ?? 'default',
+    },
     spent: state.spent,
     limit: state.limit,
     remaining: state.remaining,

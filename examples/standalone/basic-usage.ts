@@ -73,6 +73,7 @@ async function agentLoop(iterations: number): Promise<void> {
     try {
       const ctx = interceptor.beforeStep({
         scope: { scopeType: BudgetScope.User, scopeKey: 'user-123' },
+        requestId: `req-${i + 1}`,
         modelId: 'claude-opus-4-1',
         tools: ['web-search', 'file-read'],
         estimatedCost: 0.01,

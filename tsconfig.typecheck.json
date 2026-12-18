@@ -1,7 +1,6 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "baseUrl": ".",
     "paths": {
       "@reaatech/agent-budget-types": ["./packages/types/src/index.ts"],
       "@reaatech/agent-budget-pricing": ["./packages/pricing/src/index.ts"],

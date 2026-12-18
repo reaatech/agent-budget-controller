@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { type BudgetScope, BudgetScopeSchema } from './budget-scope.js';
 import type { DowngradeRule } from './downgrade-rule.js';
 import { DowngradeRuleSchema } from './downgrade-rule.js';
+import { finiteNumberSchema, identifierSchema, positiveBudgetLimitSchema } from './validation.js';
 
 export interface BudgetPolicy {
   softCap: number;
@@ -11,10 +12,10 @@ export interface BudgetPolicy {
 }
 
 export const BudgetPolicySchema = z.object({
-  softCap: z.number().min(0).max(1).default(0.8),
-  hardCap: z.number().min(0).max(1).default(1.0),
+  softCap: finiteNumberSchema.min(0).max(1).default(0.8),
+  hardCap: finiteNumberSchema.min(0).max(1).default(1.0),
   autoDowngrade: z.array(DowngradeRuleSchema).default([]),
-  disableTools: z.array(z.string()).default([]),
+  disableTools: z.array(identifierSchema).default([]),
 });
 
 export interface BudgetDefinition {
@@ -26,7 +27,7 @@ export interface BudgetDefinition {
 
 export const BudgetDefinitionSchema = z.object({
   scopeType: BudgetScopeSchema,
-  scopeKey: z.string().min(1),
-  limit: z.number().positive(),
+  scopeKey: identifierSchema,
+  limit: positiveBudgetLimitSchema,
   policy: BudgetPolicySchema,
 });

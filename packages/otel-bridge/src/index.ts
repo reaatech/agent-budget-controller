@@ -1,1 +1,1 @@
-export { SpanListener, type SpanListenerOptions } from './span-listener.js';
+export { SpanListener, type SpanListenerOptions, type SpanOverrides } from './span-listener.js';

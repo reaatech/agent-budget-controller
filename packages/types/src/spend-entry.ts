@@ -1,5 +1,11 @@
 import { z } from 'zod';
 import { type BudgetScope, BudgetScopeSchema } from './budget-scope.js';
+import {
+  identifierSchema,
+  nonNegativeCostSchema,
+  nonNegativeIntegerSchema,
+  validDateSchema,
+} from './validation.js';
 
 export interface SpendEntry {
   requestId: string;
@@ -12,19 +18,21 @@ export interface SpendEntry {
   provider: string;
   timestamp: Date;
   metadata?: Record<string, unknown>;
+  reservationId?: string;
 }
 
 export const SpendEntrySchema = z.object({
-  requestId: z.string(),
+  requestId: identifierSchema,
   scopeType: BudgetScopeSchema,
-  scopeKey: z.string().min(1),
-  cost: z.number().nonnegative(),
-  inputTokens: z.number().int().nonnegative(),
-  outputTokens: z.number().int().nonnegative(),
-  modelId: z.string(),
-  provider: z.string(),
-  timestamp: z.date(),
+  scopeKey: identifierSchema,
+  cost: nonNegativeCostSchema,
+  inputTokens: nonNegativeIntegerSchema,
+  outputTokens: nonNegativeIntegerSchema,
+  modelId: identifierSchema,
+  provider: identifierSchema,
+  timestamp: validDateSchema,
   metadata: z.record(z.string(), z.unknown()).optional(),
+  reservationId: identifierSchema.optional(),
 });
 
 export interface SpendQuery {
@@ -37,8 +45,8 @@ export interface SpendQuery {
 
 export const SpendQuerySchema = z.object({
   scopeType: BudgetScopeSchema.optional(),
-  scopeKey: z.string().optional(),
-  modelId: z.string().optional(),
-  startTime: z.date().optional(),
-  endTime: z.date().optional(),
+  scopeKey: identifierSchema.optional(),
+  modelId: identifierSchema.optional(),
+  startTime: validDateSchema.optional(),
+  endTime: validDateSchema.optional(),
 });

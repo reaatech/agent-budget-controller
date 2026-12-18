@@ -1,21 +1,23 @@
 # Security Policy
 
-## Reporting a Vulnerability
+## Report a vulnerability privately
 
-If you discover a security vulnerability in agent-budget-controller, please report it to the maintainers via a GitHub security advisory at:
+Use GitHub private vulnerability reporting to open a confidential security advisory:
 
-https://github.com/reaatech/agent-budget-controller/security/advisories
+https://github.com/reaatech/agent-budget-controller/security/advisories/new
 
-Please do not report security vulnerabilities through public GitHub issues.
+Do not disclose suspected vulnerabilities in public issues, pull requests, discussions, or release notes. Include the affected package and version, reproduction steps, impact, and any suggested mitigation. A minimal proof of concept is helpful; do not include real credentials, personal data, or production spend data.
 
-## Supported Versions
+A maintainer will triage the report and use the private advisory to coordinate investigation, fixes, and disclosure. If private vulnerability reporting is unavailable for your account, use a private contact method published on the maintainers' GitHub profiles rather than opening a public issue.
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 0.x     | :white_check_mark: |
+## Supported versions
 
-## Security Considerations
+Security fixes are applied to the latest published `0.x` release while the project is in its initial development phase. Upgrade to the release containing the fix; older releases may not receive backports.
 
-- This library processes cost data locally. No telemetry or spend data is sent to external services.
-- Budget definitions and configuration should not contain secrets. Use environment variables for sensitive values.
-- The in-memory spend tracker does not persist data. For production deployments requiring persistence, use an external backend (planned for v2).
+## Security considerations
+
+- Treat budget policies, usage records, model names, and tenant identifiers as potentially sensitive operational data.
+- Keep provider credentials, database URLs, and other secrets in a secrets manager or environment variables, never in source, tests, changesets, or issues.
+- Protect Redis and PostgreSQL instances used for spend persistence with authentication, authorization, encryption in transit, and network restrictions appropriate to the deployment.
+- Validate policy and pricing inputs at trust boundaries and apply resource limits to externally supplied data.
+- Review dependency and workflow findings from pnpm audit, Trivy, and CodeQL before releasing.

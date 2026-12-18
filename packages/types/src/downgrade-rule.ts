@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { identifierSchema } from './validation.js';
 
 export interface DowngradeRule {
   from: string[];
@@ -6,6 +7,6 @@ export interface DowngradeRule {
 }
 
 export const DowngradeRuleSchema = z.object({
-  from: z.array(z.string()).min(1),
-  to: z.string().min(1),
+  from: z.array(identifierSchema).min(1),
+  to: identifierSchema,
 });
