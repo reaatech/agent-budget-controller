@@ -1,5 +1,5 @@
 import type { BudgetController } from '@reaatech/agent-budget-engine';
-import { BudgetScope } from '@reaatech/agent-budget-types';
+import { BudgetScope, BudgetScopeSchema } from '@reaatech/agent-budget-types';
 
 export interface RoutingModel {
   id: string;
@@ -23,6 +23,19 @@ export interface BudgetStrategyOptions {
   defaultScopeType?: BudgetScope;
 }
 
+function blocked(reason: string): RoutingResult {
+  return { models: [], blocked: true, reason };
+}
+
+function isValidRemaining(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    !Number.isNaN(value) &&
+    value !== Number.NEGATIVE_INFINITY &&
+    value >= 0
+  );
+}
+
 export class BudgetAwareStrategy {
   readonly name = 'budget-aware';
   readonly priority = 1;
@@ -34,32 +47,57 @@ export class BudgetAwareStrategy {
   }
 
   select(request: RoutingRequest): RoutingResult {
-    const scopeType =
-      request.scopeType && Object.values(BudgetScope).includes(request.scopeType as BudgetScope)
-        ? (request.scopeType as BudgetScope)
-        : (this.options.defaultScopeType ?? BudgetScope.User);
-    const scopeKey = request.scopeKey ?? 'default';
+    try {
+      const requestedScopeType =
+        request.scopeType === undefined
+          ? (this.options.defaultScopeType ?? BudgetScope.User)
+          : request.scopeType;
+      const scopeType = BudgetScopeSchema.safeParse(requestedScopeType);
+      const scopeKey = request.scopeKey === undefined ? 'default' : request.scopeKey;
+      if (!scopeType.success) return blocked('Invalid budget scope type');
+      if (typeof scopeKey !== 'string' || scopeKey.trim().length === 0) {
+        return blocked('Invalid budget scope key');
+      }
+      if (!Array.isArray(request.models) || request.models.length === 0) {
+        return blocked('No models available');
+      }
 
-    const checkResult = this.options.controller.check({
-      scopeType,
-      scopeKey,
-      estimatedCost: 0,
-      modelId: request.models[0]?.id ?? 'unknown',
-      tools: [],
-    });
+      for (const model of request.models) {
+        if (!model || typeof model.id !== 'string' || model.id.trim().length === 0) {
+          return blocked('Invalid routing model');
+        }
+        if (
+          model.estimatedCost !== undefined &&
+          (typeof model.estimatedCost !== 'number' ||
+            !Number.isFinite(model.estimatedCost) ||
+            model.estimatedCost < 0)
+        ) {
+          return blocked('Model estimatedCost must be a finite, non-negative number');
+        }
+      }
 
-    if (!checkResult.allowed) {
-      return { models: [], blocked: true, reason: checkResult.reason };
+      const checkResult = this.options.controller.check({
+        scopeType: scopeType.data,
+        scopeKey,
+        estimatedCost: 0,
+        modelId: request.models[0].id,
+        tools: [],
+      });
+
+      if (checkResult.allowed !== true || !isValidRemaining(checkResult.remaining)) {
+        return blocked(checkResult.reason ?? 'Budget check did not allow routing');
+      }
+
+      const filtered = request.models.filter(
+        (model) => (model.estimatedCost ?? 0) <= checkResult.remaining,
+      );
+      if (filtered.length === 0) {
+        return blocked('No affordable models within the remaining budget');
+      }
+
+      return { models: filtered, blocked: false };
+    } catch {
+      return blocked('Budget check failed');
     }
-
-    const filtered = request.models.filter((m) => {
-      if (!m.estimatedCost) return true;
-      return m.estimatedCost <= checkResult.remaining;
-    });
-
-    return {
-      models: filtered.length > 0 ? filtered : request.models,
-      blocked: false,
-    };
   }
 }

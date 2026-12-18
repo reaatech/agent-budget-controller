@@ -39,6 +39,7 @@ describe('Full Integration Flow', () => {
     // Step 1: Normal request
     const ctx1 = interceptor.beforeStep({
       scope: { scopeType: BudgetScope.User, scopeKey: 'agent-1' },
+      requestId: 'req-1',
       modelId: 'claude-opus-4-1',
       tools: ['file-read', 'expensive-search'],
       estimatedCost: 0.5,
@@ -57,6 +58,7 @@ describe('Full Integration Flow', () => {
     // Step 2: Still within budget
     const ctx2 = interceptor.beforeStep({
       scope: { scopeType: BudgetScope.User, scopeKey: 'agent-1' },
+      requestId: 'req-2',
       modelId: 'claude-opus-4-1',
       tools: ['file-read'],
       estimatedCost: 0.5,
@@ -74,6 +76,7 @@ describe('Full Integration Flow', () => {
     // Step 3: Approaching soft cap
     const ctx3 = interceptor.beforeStep({
       scope: { scopeType: BudgetScope.User, scopeKey: 'agent-1' },
+      requestId: 'req-3',
       modelId: 'claude-opus-4-1',
       tools: ['file-read', 'expensive-search'],
       estimatedCost: 2.0,
@@ -108,6 +111,7 @@ describe('Full Integration Flow', () => {
     expect(() =>
       interceptor.beforeStep({
         scope: { scopeType: BudgetScope.User, scopeKey: 'agent-1' },
+        requestId: 'req-5',
         modelId: 'claude-haiku-3-5',
         tools: ['file-read'],
         estimatedCost: 1.0,

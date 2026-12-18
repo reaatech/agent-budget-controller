@@ -1,40 +1,27 @@
 # @reaatech/agent-budget-spend-tracker
 
-[![npm version](https://img.shields.io/npm/v/@reaatech/agent-budget-spend-tracker.svg)](https://www.npmjs.com/package/@reaatech/agent-budget-spend-tracker)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/reaatech/agent-budget-controller/blob/main/LICENSE)
-[![CI](https://img.shields.io/github/actions/workflow/status/reaatech/agent-budget-controller/ci.yml?branch=main&label=CI)](https://github.com/reaatech/agent-budget-controller/actions/workflows/ci.yml)
-
-> **Status:** Pre-1.0 — APIs may change in minor versions. Pin to a specific version in production.
-
-Real-time spend tracking with a circular-buffer store, multi-index lookups, sliding-window aggregation, and anomaly detection. Designed for sub-millisecond per-scope spend queries at scale — the core data layer behind every budget enforcement check.
+Real-time spend tracking with bounded entry details, durable per-scope lifetime totals, sliding-window queries, anomaly detection, and budget reservations.
 
 ## Installation
 
 ```bash
-npm install @reaatech/agent-budget-spend-tracker
-# or
 pnpm add @reaatech/agent-budget-spend-tracker
 ```
 
-## Feature Overview
+The synchronous `SpendStore` has no runtime database dependency. Install the optional peer for a durable backend:
 
-- **Circular buffer store** — configurable up to 500K entries, oldest evicted automatically
-- **O(1) per-scope spend lookup** — instant total computation via pre-aggregated indexes
-- **Three indexes** — by scope, by time bucket (per-minute), and by model ID
-- **Sliding-window spend rate** — `getRate()` returns spend-per-minute over configurable windows
-- **Cost projection** — `projectTotal()` estimates spend over a configurable time horizon
-- **Spike detection** — standard-deviation-based anomaly detection for unexpected spend bursts
-- **Multi-scope queries** — filter by scope type, time range, model, or any combination
-- **Zero external dependencies** — pure in-memory, no database required
+```bash
+pnpm add ioredis@6.2.0       # RedisSpendStore
+pnpm add pg@8.23.1           # PostgresSpendStore
+```
 
-## Quick Start
+## Synchronous store
 
 ```typescript
 import { SpendStore } from '@reaatech/agent-budget-spend-tracker';
 import { BudgetScope } from '@reaatech/agent-budget-types';
 
 const store = new SpendStore({ maxEntries: 100_000 });
-
 store.record({
   requestId: 'req-abc123',
   scopeType: BudgetScope.User,
@@ -47,113 +34,108 @@ store.record({
   timestamp: new Date(),
 });
 
-const spent = store.getSpend(BudgetScope.User, 'user-42');
-// → 0.045
-
-const rate = store.getRate(BudgetScope.User, 'user-42', 5); // last 5 minutes
-// → 0.009 per minute
+store.getSpend(BudgetScope.User, 'user-42'); // 0.045
+store.getRate(BudgetScope.User, 'user-42', 5); // spend per minute
 ```
 
-## API Reference
+`maxEntries` bounds retained details only. Eviction removes entries from range, model, rate, and spike queries but never reduces `getSpend()` lifetime totals. Use `reset()` to clear all spend and active reservations, or `reset(scopeType, scopeKey)` for one scope.
 
-### `SpendStore`
-
-| Method                                                       | Description                                                            |
-| ------------------------------------------------------------ | ---------------------------------------------------------------------- |
-| `record(entry)`                                              | Record a spend event. Returns an auto-incremented entry ID.            |
-| `getSpend(scopeType, scopeKey)`                              | Get total spend for a scope. O(1).                                     |
-| `getRate(scopeType, scopeKey, windowMinutes?)`               | Spend per minute over the last N minutes (default: 1).                 |
-| `projectTotal(scopeType, scopeKey, windowHours?)`            | Projected total spend over N hours (default: 1) based on current rate. |
-| `detectSpikes(scopeType, scopeKey, thresholdStdDev?)`        | Detect abnormal spend bursts. Returns spike entries.                   |
-| `getEntriesInRange(scopeType, scopeKey, startTime, endTime)` | Query entries in a time range.                                         |
-| `getRecentEntries(count)`                                    | Get the N most recent entries across all scopes.                       |
-| `getEntriesByModel(modelId)`                                 | Get entries for a specific model across all scopes.                    |
-| `getAllScopes(scopeType)`                                    | List all scope keys that have entries for a given scope type.          |
-| `size`                                                       | Total number of entries currently in the store.                        |
-
-#### Constructor
+### Synchronous reservations
 
 ```typescript
-new SpendStore(options?: {
-  maxEntries?: number; // default: 500_000
-})
-```
-
-### `SpendAccumulator`
-
-Internal interface exposed for inspection:
-
-```typescript
-interface SpendAccumulator {
-  total: number;
-  entryIds: number[];
-}
-```
-
-## Usage Patterns
-
-### Spike Detection
-
-```typescript
-const store = new SpendStore();
-
-// Record normal traffic...
-for (const entry of normalEntries) store.record(entry);
-
-// Detect anomalies — entries more than 2 standard deviations above the mean
-const spikes = store.detectSpikes(BudgetScope.User, 'user-42', 2);
-for (const spike of spikes) {
-  console.warn(`Spike: $${spike.cost} — model ${spike.modelId}`);
-}
-```
-
-### Multi-Scope Budget Tracking
-
-```typescript
-// Track spend per-user, per-org, and globally
-store.record({ ...entry, scopeType: BudgetScope.User, scopeKey: 'user-42', cost: 0.01 });
-store.record({ ...entry, scopeType: BudgetScope.Org, scopeKey: 'org-acme', cost: 0.01 });
-
-const userSpend = store.getSpend(BudgetScope.User, 'user-42'); // → 0.01
-const orgSpend = store.getSpend(BudgetScope.Org, 'org-acme'); // → 0.01
-```
-
-### Integration with Budget Engine
-
-```typescript
-import { SpendStore } from '@reaatech/agent-budget-spend-tracker';
-import { BudgetController } from '@reaatech/agent-budget-engine';
-
-const store = new SpendStore({ maxEntries: 500_000 });
-const controller = new BudgetController({ spendTracker: store });
-
-// BudgetController automatically records spend via store.record()
-await controller.defineBudget({
+const reservation = store.reserve({
+  reservationId: 'hold-abc123',
+  requestId: 'req-abc123',
   scopeType: BudgetScope.User,
   scopeKey: 'user-42',
-  limit: 10.0,
-  policy: { softCap: 0.8, hardCap: 1.0 },
+  estimatedCost: 0.1,
+  expiresAt: new Date(Date.now() + 30_000),
 });
 
-await controller.record({
-  requestId: 'req-1',
-  scopeType: BudgetScope.User,
-  scopeKey: 'user-42',
-  cost: 2.5,
-  inputTokens: 800,
-  outputTokens: 200,
-  modelId: 'claude-opus-4-1',
-  provider: 'anthropic',
-  timestamp: new Date(),
-});
+store.getReservedSpend(BudgetScope.User, 'user-42'); // 0.10
+const entryId = store.settle('hold-abc123', completedSpendEntry);
+// Repeating settlement for req-abc123 returns entryId without recording spend again.
+
+// Alternatively, cancel an active hold:
+store.release('hold-abc123'); // true; subsequent releases return false
 ```
 
-## Related Packages
+Reservation and request IDs are unique for the lifetime of the store, including after release, expiry, settlement, or reset. Retries need fresh IDs. Settlement must match the reservation's request ID and scope. Expired reservations contribute nothing to `getReservedSpend()` and cannot be settled. `getSpend()` reports settled spend only; budget checks should add `getReservedSpend()` when accounting for in-flight work.
 
-- [`@reaatech/agent-budget-types`](https://www.npmjs.com/package/@reaatech/agent-budget-types) — Core types (BudgetScope, SpendEntry)
-- [`@reaatech/agent-budget-engine`](https://www.npmjs.com/package/@reaatech/agent-budget-engine) — Enforcement engine
-- [`@reaatech/agent-budget-pricing`](https://www.npmjs.com/package/@reaatech/agent-budget-pricing) — LLM pricing tables
-- [`@reaatech/agent-budget-cli`](https://www.npmjs.com/package/@reaatech/agent-budget-cli) — CLI for budget management
+### Synchronous API
+
+| Method                                                                    | Contract                                                                                               |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `record(entry)`                                                           | Record spend and return a numeric entry ID.                                                            |
+| `reserve(reservation)`                                                    | Create an active hold and return a defensive copy.                                                     |
+| `release(reservationId)`                                                  | Release an active hold; returns whether a hold was released.                                           |
+| `settle(reservationId, entry)`                                            | Atomically settle a hold; idempotent by `entry.requestId`; returns a numeric entry ID.                 |
+| `reset(scopeType?, scopeKey?)`                                            | Clear all state, or one scope when both arguments are supplied. Request/reservation tombstones remain. |
+| `getSpend(scopeType, scopeKey)`                                           | Return settled lifetime spend in O(1).                                                                 |
+| `getReservedSpend(scopeType, scopeKey)`                                   | Return unexpired active holds.                                                                         |
+| `getAllScopes(scopeType)`                                                 | List scope keys and lifetime totals.                                                                   |
+| `getRate(scopeType, scopeKey, windowMinutes = 5)`                         | Spend per minute using retained details.                                                               |
+| `projectTotal(scopeType, scopeKey, windowHours = 1)`                      | Lifetime spend plus the current five-minute rate projected over the requested hours.                   |
+| `detectSpikes(scopeType, scopeKey, windowSize = 20, thresholdStdDev = 3)` | Detect high-cost retained entries.                                                                     |
+| `getEntriesInRange(startTime, endTime, scopeType?, scopeKey?)`            | Query retained details in an inclusive time range.                                                     |
+| `getRecentEntries(count)`                                                 | Return the newest retained details; zero returns an empty array.                                       |
+| `getEntriesByModel(modelId, startTime?, endTime?)`                        | Query retained details by model and optional inclusive range.                                          |
+| `size`                                                                    | Number of retained details.                                                                            |
+
+All public costs, token counts, windows, counts, capacities, thresholds, and dates are validated. Negative/non-finite costs, invalid dates, reversed ranges, non-positive windows, invalid capacities, and non-integer counts throw before state changes. Zero cost and zero-hour projection are valid.
+
+## Asynchronous durable stores
+
+The backends implement `AsyncSpendStore`. Every operation returns a `Promise`; they do not satisfy the synchronous `SpendStore` API. Durable entry IDs are the request ID strings.
+
+```typescript
+import { RedisSpendStore } from '@reaatech/agent-budget-spend-tracker/redis';
+import { PostgresSpendStore } from '@reaatech/agent-budget-spend-tracker/postgres';
+
+const redis = new RedisSpendStore({
+  url: process.env.REDIS_URL,
+  keyPrefix: 'my-agent:spend',
+});
+
+const postgres = new PostgresSpendStore({
+  connectionString: process.env.DATABASE_URL,
+  tablePrefix: 'my_agent_spend',
+});
+
+const spend = await redis.getSpend(BudgetScope.User, 'user-42');
+const reserved = await redis.getReservedSpend(BudgetScope.User, 'user-42');
+const entryId = await redis.settle('hold-abc123', completedSpendEntry);
+
+await redis.close();
+await postgres.close();
+```
+
+Both backends provide:
+
+- Atomic reservation, settlement, release, direct recording, and reset across store instances.
+- Durable settled totals and idempotent request settlement.
+- Unique request/reservation tombstones and backend-clock TTL expiry.
+- Independent `getSpend()` and `getReservedSpend()` totals.
+
+Redis uses Lua scripts and expiring active-reservation keys. PostgreSQL creates its schema lazily and uses transactions, unique constraints, row locks, and `now()` expiry checks. An injected `client`/`pool` remains caller-owned; `close()` shuts down only internally created connections.
+
+## Tests
+
+```bash
+pnpm test
+pnpm typecheck
+pnpm build
+```
+
+Live tests skip only their own files unless explicitly enabled:
+
+```bash
+TEST_REDIS_URL=redis://127.0.0.1:6379 \
+TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres \
+pnpm test
+```
+
+The live suite uses isolated key/table prefixes and removes them after the run.
 
 ## License
 

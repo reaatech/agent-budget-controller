@@ -1,195 +1,114 @@
 # Contributing to agent-budget-controller
 
-Thank you for contributing to `agent-budget-controller`! This document provides guidelines and instructions for contributing to the project.
+Thank you for contributing. This guide covers local development, testing, and pull requests. Maintainers can find publishing instructions in [RELEASING.md](RELEASING.md).
 
-## Code of Conduct
+## Code of conduct
 
-- Be respectful and inclusive
-- Focus on constructive feedback
-- Keep discussions on topic and professional
+Be respectful and inclusive, give constructive feedback, and keep discussions professional and on topic.
 
-## Getting Started
+## Prerequisites
 
-### Prerequisites
-
-- Node.js 22+
-- pnpm 10+
 - Git
+- Node.js 22.18.0 or newer (`.nvmrc` selects 22.18.0)
+- pnpm 12.29.0 or newer
 
-### Setup
+Install pnpm directly with your preferred installation method; Corepack is not required. The root `packageManager` field records the version used by CI.
+
+## Setup and checks
 
 ```bash
-# Clone the repository
 git clone https://github.com/reaatech/agent-budget-controller.git
 cd agent-budget-controller
-
-# Install dependencies
 pnpm install
-
-# Build all packages
-pnpm run build
-
-# Run tests
-pnpm run test
-
-# Run type checking
-pnpm run typecheck
-
-# Run linting
-pnpm run lint
 ```
 
-### Project Structure
+Run the same root checks used by CI:
 
-This is a pnpm monorepo with the following packages:
+```bash
+pnpm build
+pnpm typecheck
+pnpm lint
+pnpm test
+pnpm test:coverage
+```
 
-| Package                                      | Description                        |
-| -------------------------------------------- | ---------------------------------- |
-| `@reaatech/agent-budget-types`             | Core domain types and Zod schemas  |
+`pnpm lint` checks formatting as well as lint rules. Use `pnpm lint:fix` for safe fixes and `pnpm format` when formatting only. CI installs with `pnpm install --frozen-lockfile`, so include an updated `pnpm-lock.yaml` whenever you intentionally change dependencies.
+
+### Live integration tests
+
+CI starts Redis 8 and PostgreSQL 15 and passes these connection settings to test and coverage jobs:
+
+```bash
+export TEST_REDIS_URL=redis://127.0.0.1:6379
+export TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/agent_budget_test
+```
+
+To exercise the live spend-tracker tests locally, start Redis 8 and PostgreSQL 15, create the `agent_budget_test` database, and set both variables before running `pnpm test` or `pnpm test:coverage`. Use disposable databases and credentials.
+
+## Project structure
+
+The pnpm workspace contains these publishable packages:
+
+| Package                                    | Description                        |
+| ------------------------------------------ | ---------------------------------- |
+| `@reaatech/agent-budget-types`             | Domain types and Zod schemas       |
 | `@reaatech/agent-budget-pricing`           | LLM pricing table management       |
 | `@reaatech/agent-budget-spend-tracker`     | Real-time spend tracking           |
-| `@reaatech/agent-budget-engine`     | Budget enforcement engine          |
-| `@reaatech/agent-budget-middleware`        | Express/Fastify middleware + SDK   |
+| `@reaatech/agent-budget-engine`            | Budget enforcement engine          |
+| `@reaatech/agent-budget-middleware`        | Express/Fastify middleware and SDK |
 | `@reaatech/agent-budget-otel-bridge`       | OpenTelemetry cost exporter bridge |
 | `@reaatech/agent-budget-llm-router-plugin` | LLM Router integration plugin      |
 | `@reaatech/agent-budget-cli`               | Command-line interface             |
 
-### Development Workflow
+Examples are under `examples/`. Root TypeScript settings are in `tsconfig.json` and `tsconfig.typecheck.json`; package build settings remain with each package.
 
-1. Create a feature branch from `main`
-2. Make your changes
-3. Run `pnpm run build` to verify compilation
-4. Run `pnpm run test` to verify tests pass
-5. Run `pnpm run lint` to check code style
-6. Run `pnpm run typecheck` to verify types
-7. Submit a pull request
+## Development workflow
 
-### Using Agent Skills
+1. Create a feature branch from an up-to-date `main`.
+2. Make focused changes and add or update tests for behavior changes.
+3. Update documentation and examples affected by the change.
+4. Add a changeset for each user-facing package change:
 
-This project uses AI agent skills for development. See `AGENTS.md` for details on invoking skills.
+   ```bash
+   pnpm changeset
+   ```
+
+   Choose the appropriate semantic-version bump and describe the impact for users. Documentation-only, test-only, and repository-tooling changes usually do not need a changeset unless they affect a published artifact.
+
+5. Run the checks above and review `git diff` before submitting a pull request.
+
+## Coding standards
+
+- Use strict TypeScript and preserve runtime validation at external boundaries with Zod.
+- Avoid `any`; prefer `unknown` with type guards when the input shape is unknown.
+- Follow Biome's two-space indentation, single quotes, semicolons, and trailing-comma formatting.
+- Write Vitest tests named `*.test.ts`. Keep unit tests focused and place integration and contract tests in their corresponding test directories.
+- Update TSDoc and examples when exported behavior changes.
+- Never commit credentials, production connection strings, personal data, or real spend records.
+
+Report security vulnerabilities privately using [SECURITY.md](SECURITY.md), not in pull requests or public issues.
+
+## Pull requests
+
+Use a conventional-commit-style title where practical, such as `feat: add tool filtering middleware` or `fix: correct soft cap threshold calculation`. In the description, include:
+
+- What changed and why.
+- Any breaking behavior or migration steps.
+- Links to related issues.
+- The checks and scenarios used to verify the change.
+
+Before requesting review, confirm that build, typecheck, lint, tests, and coverage pass and that any necessary changeset validates with:
 
 ```bash
-# Example: invoke a skill
-agent invoke <skill-name> --param value
+pnpm changeset status --since=origin/main
 ```
 
-## Pull Request Guidelines
+The CI aggregate check also runs pnpm audit at low severity, a Trivy filesystem scan, CodeQL for JavaScript/TypeScript and Actions, and Node.js 22.18.0/24/26 tests.
 
-### Before Submitting
+## Sibling project integrations
 
-- [ ] All tests pass (`pnpm run test`)
-- [ ] Coverage meets threshold (85%+)
-- [ ] TypeScript compiles without errors (`pnpm run typecheck`)
-- [ ] Linting passes (`pnpm run lint`)
-- [ ] Code is formatted (`pnpm run format`)
-- [ ] New code has tests
-- [ ] Documentation is updated if needed
-
-### PR Title Format
-
-Use conventional commits format:
-
-- `feat: add tool filtering middleware`
-- `fix: correct soft cap threshold calculation`
-- `docs: update configuration reference`
-- `refactor: simplify state machine transitions`
-- `test: add integration tests for budget engine`
-- `perf: improve scope lookup performance`
-- `chore: update dependencies`
-
-### PR Description
-
-Include:
-
-- What changed and why
-- Any breaking changes
-- Links to related issues
-- Test plan / how to verify
-
-## Coding Standards
-
-### TypeScript
-
-- Strict mode enabled
-- No `any` types (use `unknown` with type guards if needed)
-- Prefer interfaces over type aliases for object shapes
-- Use Zod for runtime validation at boundaries
-
-### Code Style
-
-- Biome for formatting and linting (run `pnpm lint` before committing)
-- 2-space indentation
-- Single quotes
-- Semicolons required
-- Trailing commas in multi-line objects
-
-### Testing
-
-- Unit tests alongside source (`src/` and `tests/unit/`)
-- Integration tests in `tests/integration/`
-- Contract tests in `tests/contract/`
-- Test file naming: `*.test.ts`
-- Use Vitest, describe/it/test pattern
-- Arrange-Act-Assert structure
-
-### Documentation
-
-- TSDoc comments for all exported types and functions
-- README examples should be copy-paste runnable
-- Update ARCHITECTURE.md for significant design changes
-
-## Reporting Issues
-
-### Bug Reports
-
-Include:
-
-- Node.js version (`node -v`)
-- pnpm version (`pnpm -v`)
-- OS and version
-- Steps to reproduce
-- Expected vs actual behavior
-- Minimal reproduction (if possible)
-
-### Feature Requests
-
-Include:
-
-- Use case / problem being solved
-- Proposed solution
-- Alternatives considered
-- Would you be willing to implement it?
-
-## Integration with Sibling Projects
-
-This project integrates with:
-
-- **otel-cost-exporter** (`github.com/reaatech/otel-cost-exporter`, local `../otel-cost-exporter`)
-- **llm-router** (`github.com/reaatech/llm-router`, local `../llm-router`)
-
-When making changes that affect integration:
-
-1. Check contract tests still pass
-2. Update integration examples
-3. Coordinate with sibling project changes if needed
-
-## Release Process
-
-Releases are managed by maintainers:
-
-1. Version bump (semantic versioning)
-2. CHANGELOG.md update
-3. Git tag creation
-4. npm publish
-5. GitHub release
+Changes affecting `otel-cost-exporter` or `llm-router` should include relevant contract tests and coordinated updates to integration examples. Local checkouts conventionally live at `../otel-cost-exporter` and `../llm-router`.
 
 ## License
 
-By contributing, you agree that your contributions will be licensed under the MIT License (see `LICENSE` file).
-
-## Questions?
-
-- Check `ARCHITECTURE.md` for system design
-- Check `DEV_PLAN.md` for development roadmap
-- Check `AGENTS.md` for agent skill definitions
-- Open a GitHub Discussion for general questions
+Contributions are licensed under the MIT License; see [LICENSE](LICENSE).

@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { type BudgetScope, BudgetScopeSchema } from './budget-scope.js';
 import { type EnforcementAction, EnforcementActionSchema } from './enforcement.js';
+import {
+  finiteNumberSchema,
+  identifierSchema,
+  messageSchema,
+  nonNegativeCostSchema,
+} from './validation.js';
 
 export interface BudgetCheckRequest {
   scopeType: BudgetScope;
@@ -8,14 +14,16 @@ export interface BudgetCheckRequest {
   estimatedCost: number;
   modelId: string;
   tools: string[];
+  requestId?: string;
 }
 
 export const BudgetCheckRequestSchema = z.object({
   scopeType: BudgetScopeSchema,
-  scopeKey: z.string().min(1),
-  estimatedCost: z.number().nonnegative(),
-  modelId: z.string(),
-  tools: z.array(z.string()).default([]),
+  scopeKey: identifierSchema,
+  estimatedCost: nonNegativeCostSchema,
+  modelId: identifierSchema,
+  tools: z.array(identifierSchema).default([]),
+  requestId: identifierSchema.optional(),
 });
 
 export interface BudgetCheckResult {
@@ -28,16 +36,18 @@ export interface BudgetCheckResult {
   disabledTools: string[];
   warning?: string;
   reason?: string;
+  reservationId?: string;
 }
 
 export const BudgetCheckResultSchema = z.object({
   allowed: z.boolean(),
   action: EnforcementActionSchema,
-  remaining: z.number(),
-  limit: z.number().nonnegative(),
-  estimatedCost: z.number().nonnegative(),
-  suggestedModel: z.string().optional(),
-  disabledTools: z.array(z.string()).default([]),
-  warning: z.string().optional(),
-  reason: z.string().optional(),
+  remaining: finiteNumberSchema,
+  limit: nonNegativeCostSchema,
+  estimatedCost: nonNegativeCostSchema,
+  suggestedModel: identifierSchema.optional(),
+  disabledTools: z.array(identifierSchema).default([]),
+  warning: messageSchema.optional(),
+  reason: messageSchema.optional(),
+  reservationId: identifierSchema.optional(),
 });

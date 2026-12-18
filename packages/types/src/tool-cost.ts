@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { finiteNumberSchema, identifierSchema } from './validation.js';
 
 export interface ToolCostConfig {
   toolName: string;
@@ -6,8 +7,8 @@ export interface ToolCostConfig {
 }
 
 export const ToolCostConfigSchema = z.object({
-  toolName: z.string().min(1),
-  costWeight: z.number().positive(),
+  toolName: identifierSchema,
+  costWeight: finiteNumberSchema.positive(),
 });
 
 export interface ToolFilterResult {
@@ -17,7 +18,7 @@ export interface ToolFilterResult {
 }
 
 export const ToolFilterResultSchema = z.object({
-  original: z.array(z.string()),
-  filtered: z.array(z.string()),
-  disabled: z.array(z.string()),
+  original: z.array(identifierSchema),
+  filtered: z.array(identifierSchema),
+  disabled: z.array(identifierSchema),
 });

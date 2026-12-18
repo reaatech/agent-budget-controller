@@ -1,11 +1,16 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "baseUrl": ".",
     "paths": {
       "@reaatech/agent-budget-types": ["./packages/types/src/index.ts"],
       "@reaatech/agent-budget-pricing": ["./packages/pricing/src/index.ts"],
       "@reaatech/agent-budget-spend-tracker": ["./packages/spend-tracker/src/index.ts"],
+      "@reaatech/agent-budget-spend-tracker/redis": [
+        "./packages/spend-tracker/src/redis-spend-store.ts"
+      ],
+      "@reaatech/agent-budget-spend-tracker/postgres": [
+        "./packages/spend-tracker/src/postgres-spend-store.ts"
+      ],
       "@reaatech/agent-budget-engine": ["./packages/engine/src/index.ts"],
       "@reaatech/agent-budget-middleware": ["./packages/middleware/src/index.ts"],
       "@reaatech/agent-budget-otel-bridge": ["./packages/otel-bridge/src/index.ts"],

@@ -181,36 +181,41 @@ const ctx = await interceptor.beforeStep({
 ## Advanced: Progressive Response
 
 ```typescript
-app.post('/agent', middleware.beforeStep, (req, res, next) => {
-  const ctx = req.budgetContext;
+app.post(
+  '/agent',
+  middleware.beforeStep,
+  (req, res, next) => {
+    const ctx = req.budgetContext;
 
-  if (!ctx.allowed) {
-    return res.status(402).json({
-      error: 'Budget exhausted',
-      budget: {
-        limit: res.get('X-Budget-Limit'),
-        spent: res.get('X-Budget-Spent'),
-        suggestedModel: res.get('X-Budget-Suggested-Model'),
-      },
-    });
-  }
+    if (!ctx.allowed) {
+      return res.status(402).json({
+        error: 'Budget exhausted',
+        budget: {
+          limit: res.get('X-Budget-Limit'),
+          spent: res.get('X-Budget-Spent'),
+          suggestedModel: res.get('X-Budget-Suggested-Model'),
+        },
+      });
+    }
 
-  if (ctx.warning) {
-    res.set('X-Budget-Warning', ctx.warning);
-  }
+    if (ctx.warning) {
+      res.set('X-Budget-Warning', ctx.warning);
+    }
 
-  next();
-}, middleware.afterStep);
+    next();
+  },
+  middleware.afterStep,
+);
 ```
 
 ## Error Handling
 
 The interceptor throws typed errors from `@reaatech/agent-budget-types`:
 
-| Error | When |
-|-------|------|
-| `BudgetExceededError` | The request would exceed the hard cap |
-| `BudgetValidationError` | Missing or invalid scope identifiers |
+| Error                   | When                                  |
+| ----------------------- | ------------------------------------- |
+| `BudgetExceededError`   | The request would exceed the hard cap |
+| `BudgetValidationError` | Missing or invalid scope identifiers  |
 
 ```typescript
 try {

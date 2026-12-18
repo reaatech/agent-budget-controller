@@ -17,6 +17,15 @@ export interface ComputeCostOptions {
   cacheWriteTokens?: number;
 }
 
+function assertNonNegativeFinite(value: number, name: string): void {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new BudgetError(
+      `${name} must be a non-negative finite number`,
+      BudgetErrorCode.Validation,
+    );
+  }
+}
+
 export class PricingEngine {
   private tables: Map<string, Map<string, PriceEntry>> = new Map();
   private normalizer = new ModelNormalizer();
@@ -36,8 +45,38 @@ export class PricingEngine {
   }
 
   loadTable(provider: string, models: Record<string, PriceEntry>): void {
+    if (typeof provider !== 'string' || provider.length === 0) {
+      throw new BudgetError('provider must be a non-empty string', BudgetErrorCode.Validation);
+    }
+    if (typeof models !== 'object' || models === null || Array.isArray(models)) {
+      throw new BudgetError('models must be an object', BudgetErrorCode.Validation);
+    }
+
     const map = new Map<string, PriceEntry>();
     for (const [modelId, entry] of Object.entries(models)) {
+      if (modelId.length === 0) {
+        throw new BudgetError('modelId must be a non-empty string', BudgetErrorCode.Validation);
+      }
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+        throw new BudgetError(
+          `Price entry for ${modelId} must be an object`,
+          BudgetErrorCode.Validation,
+        );
+      }
+      assertNonNegativeFinite(entry.inputPricePerMillion, `${modelId}.inputPricePerMillion`);
+      assertNonNegativeFinite(entry.outputPricePerMillion, `${modelId}.outputPricePerMillion`);
+      if (entry.cacheReadPricePerMillion !== undefined) {
+        assertNonNegativeFinite(
+          entry.cacheReadPricePerMillion,
+          `${modelId}.cacheReadPricePerMillion`,
+        );
+      }
+      if (entry.cacheWritePricePerMillion !== undefined) {
+        assertNonNegativeFinite(
+          entry.cacheWritePricePerMillion,
+          `${modelId}.cacheWritePricePerMillion`,
+        );
+      }
       map.set(modelId.toLowerCase(), entry);
     }
     this.tables.set(provider.toLowerCase(), map);
@@ -84,10 +123,21 @@ export class PricingEngine {
     provider?: string,
     options?: ComputeCostOptions,
   ): number {
+    const cacheReadTokens = options?.cacheReadTokens === undefined ? 0 : options.cacheReadTokens;
+    const cacheWriteTokens = options?.cacheWriteTokens === undefined ? 0 : options.cacheWriteTokens;
+    assertNonNegativeFinite(inputTokens, 'inputTokens');
+    assertNonNegativeFinite(outputTokens, 'outputTokens');
+    assertNonNegativeFinite(cacheReadTokens, 'cacheReadTokens');
+    assertNonNegativeFinite(cacheWriteTokens, 'cacheWriteTokens');
+    if (cacheReadTokens + cacheWriteTokens > inputTokens) {
+      throw new BudgetError(
+        'cacheReadTokens + cacheWriteTokens must not exceed inputTokens',
+        BudgetErrorCode.Validation,
+      );
+    }
+
     const price = this.lookup(modelId, provider);
-    const cacheReadTokens = options?.cacheReadTokens ?? 0;
-    const cacheWriteTokens = options?.cacheWriteTokens ?? 0;
-    const uncachedInputTokens = Math.max(0, inputTokens - cacheReadTokens - cacheWriteTokens);
+    const uncachedInputTokens = inputTokens - cacheReadTokens - cacheWriteTokens;
     const inputCost = (uncachedInputTokens * price.inputPricePerMillion) / 1_000_000;
     const outputCost = (outputTokens * price.outputPricePerMillion) / 1_000_000;
     const cacheReadCost =
@@ -105,7 +155,9 @@ export class PricingEngine {
     provider?: string,
     outputRatio?: number,
   ): number {
-    const ratio = outputRatio ?? 0.5;
+    const ratio = outputRatio === undefined ? 0.5 : outputRatio;
+    assertNonNegativeFinite(estimatedInputTokens, 'estimatedInputTokens');
+    assertNonNegativeFinite(ratio, 'outputRatio');
     const price = this.lookup(modelId, provider);
     const inputCost = (estimatedInputTokens * price.inputPricePerMillion) / 1_000_000;
     const outputCost = (estimatedInputTokens * ratio * price.outputPricePerMillion) / 1_000_000;

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { ScopeIdentifier } from './budget-scope.js';
 import { ScopeIdentifierSchema } from './budget-scope.js';
+import { identifierSchema, messageSchema, validDateSchema } from './validation.js';
 
 export enum EnforcementAction {
   Allow = 'allow',
@@ -33,8 +34,8 @@ export const StateTransitionSchema = z.object({
   scope: ScopeIdentifierSchema,
   from: BudgetStateEnumSchema,
   to: BudgetStateEnumSchema,
-  reason: z.string(),
-  timestamp: z.date(),
+  reason: messageSchema,
+  timestamp: validDateSchema,
 });
 
 export interface EnforcementResult {
@@ -49,8 +50,8 @@ export interface EnforcementResult {
 export const EnforcementResultSchema = z.object({
   action: EnforcementActionSchema,
   allowed: z.boolean(),
-  suggestedModel: z.string().optional(),
-  disabledTools: z.array(z.string()).default([]),
-  warning: z.string().optional(),
-  reason: z.string().optional(),
+  suggestedModel: identifierSchema.optional(),
+  disabledTools: z.array(identifierSchema).default([]),
+  warning: messageSchema.optional(),
+  reason: messageSchema.optional(),
 });

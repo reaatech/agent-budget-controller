@@ -3,6 +3,7 @@ export {
   type BudgetControllerOptions,
   type BudgetEvent,
   type BudgetEventMap,
+  type BudgetReservationRequest,
   type BudgetResetEvent,
   type HardStopEvent,
   type PricingProvider,

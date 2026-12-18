@@ -81,27 +81,38 @@ agent invoke release-management:create-release-notes --version 0.1.0
 
 ### `release-management:publish-to-npm`
 
-Publish all packages to npm.
+Publish changed public packages to npm through `.github/workflows/release.yml`.
 
 **Parameters:**
 
-- `scope` (optional): npm scope (default: `@agent-budget-controller`)
+- `scope` (optional): npm scope (default: `@reaatech`)
 - `tag` (optional): npm dist-tag (default: `latest`, or `beta` for prerelease)
-- `dryRun` (optional): Dry run without publishing (default: `false`)
+- `dryRun` (optional): Check package contents and publish planning without publishing (default: `false`)
 
 **Usage:**
 
 ```bash
-agent invoke release-management:publish-to-npm --scope '@agent-budget-controller' --dryRun false
+agent invoke release-management:publish-to-npm --scope '@reaatech' --dryRun false
 ```
 
 **Performs:**
 
-- Builds all packages
-- Verifies all tests pass
-- Publishes each package to npm in dependency order
-- Sets dist-tag appropriately
-- Verifies publish success
+- Runs the complete CI workflow and builds all packages
+- Publishes changed packages through Changesets in dependency order
+- Uses native pnpm OIDC on GitHub-hosted Actions, without npm token setup or verification
+- Emits npm provenance attestations with `PNPM_CONFIG_PROVENANCE=true`
+- Sets dist-tags appropriately and verifies publish success
+
+Before publication, configure each package's trusted publisher for repository `reaatech/agent-budget-controller`, workflow `release.yml`, and a blank GitHub environment:
+
+```bash
+npm trust github @reaatech/agent-budget-types \
+  --repo reaatech/agent-budget-controller \
+  --file release.yml \
+  --allow-publish
+```
+
+Repeat for every publishable package. Omit `--env` to leave the environment blank; `--allow-publish` grants direct publish permission. A dry-run does not validate the OIDC trusted publisher relationship.
 
 ---
 
@@ -194,17 +205,17 @@ agent invoke release-management:create-github-release-workflow
 
 **Creates:**
 
-- `.github/workflows/release.yaml`
-- Triggered on version bump PR merge
-- Runs tests, builds, publishes to npm
-- Creates GitHub release
-- Updates pricing tables if changed
+- `.github/workflows/release.yml`
+- Triggered on pushes to `main` and manual workflow dispatches
+- Runs the complete CI workflow before Changesets versions or publishes packages
+- Uses GitHub-hosted native pnpm OIDC and npm provenance attestations
+- Creates GitHub releases for published packages
 
 ## Dependencies
 
-- `ci-cd:setup-npm-publishing` (for npm token configuration)
+- `ci-cd:setup-npm-publishing` (for per-package OIDC trusted publisher configuration)
 - `documentation:generate-changelog` (for changelog generation)
 
 ## Tests
 
-Dry run the full release process. Verify npm publish in dry-run mode. Verify GitHub release creation with draft flag.
+Run actionlint and Biome checks. Use package pack/publish dry-runs to verify release contents and command behavior without publishing. Dry-runs do not validate OIDC; audit each package's trusted publisher relationship separately. Verify GitHub release creation with a draft flag when exercising that separate release operation.

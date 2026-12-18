@@ -1,4 +1,8 @@
-import { SpendStore } from '@reaatech/agent-budget-spend-tracker';
+import {
+  type AsyncSpendStore,
+  type SpendReservation,
+  SpendStore,
+} from '@reaatech/agent-budget-spend-tracker';
 import {
   BudgetError,
   BudgetScope,
@@ -6,8 +10,54 @@ import {
   EnforcementAction,
   type SpendEntry,
 } from '@reaatech/agent-budget-types';
-import { beforeEach, describe, expect, it } from 'vitest';
-import { BudgetController, DowngradeEngine, PolicyEvaluator, ToolFilter } from '../../src/index.js';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  BudgetController,
+  type BudgetResetEvent,
+  DowngradeEngine,
+  type HardStopEvent,
+  PolicyEvaluator,
+  type StateChangeEvent,
+  type ThresholdBreachEvent,
+  ToolFilter,
+} from '../../src/index.js';
+
+class AsyncMemorySpendStore implements AsyncSpendStore {
+  constructor(readonly inner = new SpendStore({ maxEntries: 1000 })) {}
+
+  record(entry: SpendEntry): Promise<string> {
+    return Promise.resolve(String(this.inner.record(entry)));
+  }
+
+  reserve(reservation: SpendReservation): Promise<SpendReservation> {
+    return Promise.resolve(this.inner.reserve(reservation));
+  }
+
+  release(reservationId: string): Promise<boolean> {
+    return Promise.resolve(this.inner.release(reservationId));
+  }
+
+  settle(reservationId: string, entry: SpendEntry): Promise<string> {
+    return Promise.resolve(String(this.inner.settle(reservationId, entry)));
+  }
+
+  reset(scopeType?: BudgetScope, scopeKey?: string): Promise<void> {
+    this.inner.reset(scopeType, scopeKey);
+    return Promise.resolve();
+  }
+
+  getSpend(scopeType: BudgetScope, scopeKey: string): Promise<number> {
+    return Promise.resolve(this.inner.getSpend(scopeType, scopeKey));
+  }
+
+  getReservedSpend(scopeType: BudgetScope, scopeKey: string): Promise<number> {
+    return Promise.resolve(this.inner.getReservedSpend(scopeType, scopeKey));
+  }
+
+  close(): Promise<void> {
+    return Promise.resolve();
+  }
+}
 
 describe('BudgetController', () => {
   let spendTracker: SpendStore;
@@ -47,8 +97,23 @@ describe('BudgetController', () => {
     };
   }
 
-  it('allows request when no budget defined', () => {
+  it('denies request when no budget is defined by default', () => {
     const result = controller.check({
+      scopeType: BudgetScope.User,
+      scopeKey: 'unknown',
+      estimatedCost: 5,
+      modelId: 'm',
+      tools: [],
+    });
+    expect(result.allowed).toBe(false);
+    expect(result.action).toBe(EnforcementAction.HardStop);
+    expect(result.remaining).toBe(0);
+    expect(result.reason).toBe('No budget defined for scope');
+  });
+
+  it('allows unbudgeted requests only with the explicit compatibility option', () => {
+    const unbudgetedController = new BudgetController({ spendTracker, allowUnbudgeted: true });
+    const result = unbudgetedController.check({
       scopeType: BudgetScope.User,
       scopeKey: 'unknown',
       estimatedCost: 5,
@@ -161,6 +226,20 @@ describe('BudgetController', () => {
     expect(state?.remaining).toBe(7);
   });
 
+  it('refreshes getState and listAll from externally modified store spend', () => {
+    defineUserBudget();
+    controller.record(spendEntry(2));
+    spendTracker.record(spendEntry(3, { requestId: 'external-request' }));
+
+    expect(controller.listAll()[0]?.state).toMatchObject({ spent: 5, remaining: 5 });
+
+    spendTracker.record(spendEntry(1, { requestId: 'second-external-request' }));
+    expect(controller.getState(BudgetScope.User, 'user-123')).toMatchObject({
+      spent: 6,
+      remaining: 4,
+    });
+  });
+
   it('transitions state active → warned → degraded → stopped', () => {
     defineUserBudget(10, 0.5);
     expect(controller.getState(BudgetScope.User, 'user-123')?.state).toBe(BudgetStateEnum.Active);
@@ -174,7 +253,7 @@ describe('BudgetController', () => {
 
   it('emits events on state change', () => {
     defineUserBudget(10, 0.5);
-    const stateChanges: unknown[] = [];
+    const stateChanges: StateChangeEvent[] = [];
     controller.on('state-change', (e) => stateChanges.push(e));
 
     controller.record(spendEntry(5.1));
@@ -183,7 +262,7 @@ describe('BudgetController', () => {
 
   it('emits threshold-breach events', () => {
     defineUserBudget(10, 0.5);
-    const breaches: unknown[] = [];
+    const breaches: ThresholdBreachEvent[] = [];
     controller.on('threshold-breach', (e) => breaches.push(e));
 
     controller.record(spendEntry(5.1));
@@ -192,16 +271,24 @@ describe('BudgetController', () => {
 
   it('emits hard-stop event', () => {
     defineUserBudget();
-    const hardStops: unknown[] = [];
+    const hardStops: HardStopEvent[] = [];
     controller.on('hard-stop', (e) => hardStops.push(e));
 
     controller.record(spendEntry(10));
     expect(hardStops).toHaveLength(1);
   });
 
-  it('resets budget to active state', () => {
+  it('resets stored spend, reservations, and budget state', () => {
     defineUserBudget();
     controller.record(spendEntry(10));
+    spendTracker.reserve({
+      reservationId: 'reservation-1',
+      requestId: 'reservation-request-1',
+      scopeType: BudgetScope.User,
+      scopeKey: 'user-123',
+      estimatedCost: 2,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
     expect(controller.getState(BudgetScope.User, 'user-123')?.state).toBe(BudgetStateEnum.Stopped);
 
     controller.reset(BudgetScope.User, 'user-123');
@@ -210,11 +297,13 @@ describe('BudgetController', () => {
     expect(state.state).toBe(BudgetStateEnum.Active);
     expect(state.spent).toBe(0);
     expect(state.remaining).toBe(10);
+    expect(spendTracker.getSpend(BudgetScope.User, 'user-123')).toBe(0);
+    expect(spendTracker.getReservedSpend(BudgetScope.User, 'user-123')).toBe(0);
   });
 
   it('emits budget-reset event', () => {
     defineUserBudget();
-    const resets: unknown[] = [];
+    const resets: BudgetResetEvent[] = [];
     controller.on('budget-reset', (e) => resets.push(e));
 
     controller.reset(BudgetScope.User, 'user-123');
@@ -350,6 +439,19 @@ describe('BudgetController', () => {
     ).toThrow('scopeKey must not be empty');
   });
 
+  it('rejects malformed definition fields with a validation error', () => {
+    expect(() =>
+      Reflect.apply(controller.defineBudget, controller, [
+        {
+          scopeType: BudgetScope.User,
+          scopeKey: null,
+          limit: 10,
+          policy: { softCap: 0.8, hardCap: 1 },
+        },
+      ]),
+    ).toThrow(BudgetError);
+  });
+
   it('throws on non-positive limit', () => {
     expect(() =>
       controller.defineBudget({
@@ -370,6 +472,85 @@ describe('BudgetController', () => {
         policy: { softCap: 0.9, hardCap: 0.5, autoDowngrade: [], disableTools: [] },
       }),
     ).toThrow('softCap must not exceed hardCap');
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'rejects non-finite budget limit %s',
+    (limit) => {
+      expect(() => defineUserBudget(limit)).toThrow(BudgetError);
+    },
+  );
+
+  it.each([
+    { softCap: Number.NaN, hardCap: 1 },
+    { softCap: 0.8, hardCap: Number.POSITIVE_INFINITY },
+  ])('rejects non-finite policy caps', (policy) => {
+    expect(() =>
+      controller.defineBudget({
+        scopeType: BudgetScope.User,
+        scopeKey: 'invalid-cap',
+        limit: 10,
+        policy,
+      }),
+    ).toThrow(BudgetError);
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'rejects non-finite estimated cost %s',
+    (estimatedCost) => {
+      expect(() =>
+        controller.check({
+          scopeType: BudgetScope.User,
+          scopeKey: 'user-123',
+          estimatedCost,
+          modelId: 'model',
+          tools: [],
+        }),
+      ).toThrow(BudgetError);
+    },
+  );
+
+  it('rejects an invalid scope in check requests', () => {
+    expect(() =>
+      controller.check({
+        scopeType: 'invalid' as BudgetScope,
+        scopeKey: 'user-123',
+        estimatedCost: 1,
+        modelId: 'model',
+        tools: [],
+      }),
+    ).toThrow(BudgetError);
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'rejects non-finite recorded cost %s without writing to the store',
+    (cost) => {
+      expect(() => controller.record(spendEntry(cost))).toThrow(BudgetError);
+      expect(spendTracker.size).toBe(0);
+    },
+  );
+
+  it('rejects an invalid scope in spend entries', () => {
+    expect(() => controller.record(spendEntry(1, { scopeType: 'invalid' as BudgetScope }))).toThrow(
+      BudgetError,
+    );
+    expect(spendTracker.size).toBe(0);
+  });
+
+  it('rejects invalid spend dates without writing to the store', () => {
+    expect(() => controller.record(spendEntry(1, { timestamp: new Date('not-a-date') }))).toThrow(
+      BudgetError,
+    );
+    expect(spendTracker.size).toBe(0);
+  });
+
+  it.each([
+    { inputTokens: Number.NaN },
+    { outputTokens: Number.POSITIVE_INFINITY },
+    { inputTokens: 1.5 },
+  ])('rejects invalid recorded token counts', (overrides) => {
+    expect(() => controller.record(spendEntry(1, overrides))).toThrow(BudgetError);
+    expect(spendTracker.size).toBe(0);
   });
 
   it('transitions to degraded state on degrade action via record', () => {
@@ -415,7 +596,7 @@ describe('BudgetController', () => {
 
   it('emitter isolates listener errors', () => {
     defineUserBudget(10, 0.5);
-    const goodCalls: unknown[] = [];
+    const goodCalls: StateChangeEvent[] = [];
     controller.on('state-change', () => {
       throw new Error('bad listener');
     });
@@ -427,8 +608,8 @@ describe('BudgetController', () => {
 
   it('removes event listeners with off()', () => {
     defineUserBudget(10, 0.5);
-    const calls: unknown[] = [];
-    const listener = (e: unknown) => calls.push(e);
+    const calls: StateChangeEvent[] = [];
+    const listener = (e: StateChangeEvent) => calls.push(e);
     controller.on('state-change', listener);
     controller.off('state-change', listener);
     controller.record(spendEntry(5.1));
@@ -472,6 +653,444 @@ describe('BudgetController', () => {
       tools: [],
     });
     expect(result.remaining).toBe(9.75);
+  });
+
+  it('includes settled and active reserved spend in checks', () => {
+    defineUserBudget();
+    controller.record(spendEntry(2));
+    spendTracker.reserve({
+      reservationId: 'existing-reservation',
+      requestId: 'existing-reservation',
+      scopeType: BudgetScope.User,
+      scopeKey: 'user-123',
+      estimatedCost: 3,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+
+    const result = controller.check({
+      scopeType: BudgetScope.User,
+      scopeKey: 'user-123',
+      estimatedCost: 1,
+      modelId: 'model',
+      tools: [],
+    });
+    expect(result.remaining).toBe(4);
+  });
+
+  it('settles a reservation exactly once through settleReservation', () => {
+    defineUserBudget();
+    const admission = controller.checkAndReserve({
+      scopeType: BudgetScope.User,
+      scopeKey: 'user-123',
+      requestId: 'reservation-request',
+      estimatedCost: 4,
+      modelId: 'model',
+      tools: [],
+    });
+    expect(admission).toMatchObject({
+      allowed: true,
+      reservationId: 'reservation-request',
+      remaining: 6,
+    });
+    expect(spendTracker.getReservedSpend(BudgetScope.User, 'user-123')).toBe(4);
+
+    const entry = spendEntry(3, {
+      requestId: 'reservation-request',
+      reservationId: 'reservation-request',
+    });
+    controller.settleReservation('reservation-request', entry);
+    controller.settleReservation('reservation-request', entry);
+
+    expect(controller.getState(BudgetScope.User, 'user-123')?.spent).toBe(3);
+    expect(spendTracker.getReservedSpend(BudgetScope.User, 'user-123')).toBe(0);
+    expect(spendTracker.size).toBe(1);
+  });
+
+  it('record settles entries carrying reservationId without double counting', () => {
+    defineUserBudget();
+    controller.checkAndReserve({
+      scopeType: BudgetScope.User,
+      scopeKey: 'user-123',
+      requestId: 'record-reservation',
+      estimatedCost: 2,
+      modelId: 'model',
+      tools: [],
+    });
+    const entry = spendEntry(1.5, {
+      requestId: 'record-reservation',
+      reservationId: 'record-reservation',
+    });
+    controller.record(entry);
+    controller.record(entry);
+
+    expect(controller.getState(BudgetScope.User, 'user-123')?.spent).toBe(1.5);
+    expect(spendTracker.size).toBe(1);
+  });
+
+  it('settles legacy unreserved entries without hiding scope errors', () => {
+    defineUserBudget();
+    controller.settleReservation('legacy-request', spendEntry(1, { requestId: 'legacy-request' }));
+    expect(controller.getState(BudgetScope.User, 'user-123')?.spent).toBe(1);
+
+    controller.checkAndReserve({
+      scopeType: BudgetScope.User,
+      scopeKey: 'user-123',
+      requestId: 'scoped-reservation',
+      estimatedCost: 1,
+      modelId: 'model',
+      tools: [],
+    });
+    expect(() =>
+      controller.settleReservation(
+        'scoped-reservation',
+        spendEntry(1, { requestId: 'scoped-reservation', scopeKey: 'other-user' }),
+      ),
+    ).toThrow('Settlement scope must match');
+    expect(spendTracker.getReservedSpend(BudgetScope.User, 'user-123')).toBe(1);
+  });
+
+  it('does not fall back to recording when reservation settlement has a backend error', () => {
+    defineUserBudget();
+    const settle = vi.spyOn(spendTracker, 'settle').mockImplementation(() => {
+      throw new Error('store unavailable');
+    });
+    const record = vi.spyOn(spendTracker, 'record');
+
+    expect(() =>
+      controller.settleReservation(
+        'backend-request',
+        spendEntry(1, { requestId: 'backend-request' }),
+      ),
+    ).toThrow('store unavailable');
+    expect(settle).toHaveBeenCalledOnce();
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it('prevents reentrant synchronous admissions from both overspending', () => {
+    class ContendedSpendStore extends SpendStore {
+      controller?: BudgetController;
+      competingAllowed = false;
+
+      override reserve(reservation: SpendReservation): SpendReservation {
+        if (reservation.reservationId === 'admitted-request' && this.controller) {
+          this.competingAllowed = this.controller.checkAndReserve({
+            scopeType: BudgetScope.User,
+            scopeKey: 'user-123',
+            requestId: 'competing-request',
+            estimatedCost: 6,
+            modelId: 'model',
+            tools: [],
+          }).allowed;
+        }
+        return super.reserve(reservation);
+      }
+    }
+
+    const contendedStore = new ContendedSpendStore();
+    const contendedController = new BudgetController({ spendTracker: contendedStore });
+    contendedStore.controller = contendedController;
+    contendedController.defineBudget({
+      scopeType: BudgetScope.User,
+      scopeKey: 'user-123',
+      limit: 10,
+      policy: { softCap: 0.8, hardCap: 1 },
+    });
+
+    const result = contendedController.checkAndReserve({
+      scopeType: BudgetScope.User,
+      scopeKey: 'user-123',
+      requestId: 'admitted-request',
+      estimatedCost: 6,
+      modelId: 'model',
+      tools: [],
+    });
+    expect(contendedStore.competingAllowed).toBe(true);
+    expect(result.allowed).toBe(false);
+    expect(result.reservationId).toBe('admitted-request');
+    expect(contendedStore.release('admitted-request')).toBe(false);
+    expect(contendedStore.getReservedSpend(BudgetScope.User, 'user-123')).toBe(6);
+  });
+
+  it('releases a new reservation when the post-reservation read fails', () => {
+    class FailingReadSpendStore extends SpendStore {
+      private reads = 0;
+
+      override getReservedSpend(scopeType: BudgetScope, scopeKey: string): number {
+        this.reads += 1;
+        if (this.reads === 2) throw new Error('reserved spend read failed');
+        return super.getReservedSpend(scopeType, scopeKey);
+      }
+    }
+
+    const failingStore = new FailingReadSpendStore();
+    const failingController = new BudgetController({ spendTracker: failingStore });
+    failingController.defineBudget({
+      scopeType: BudgetScope.User,
+      scopeKey: 'user-123',
+      limit: 10,
+      policy: { softCap: 0.8, hardCap: 1 },
+    });
+    expect(() =>
+      failingController.checkAndReserve({
+        scopeType: BudgetScope.User,
+        scopeKey: 'user-123',
+        requestId: 'failed-read',
+        estimatedCost: 2,
+        modelId: 'model',
+        tools: [],
+      }),
+    ).toThrow('reserved spend read failed');
+    expect(failingStore.getReservedSpend(BudgetScope.User, 'user-123')).toBe(0);
+  });
+
+  it('requires requestId and enforces a bounded reservation TTL', () => {
+    defineUserBudget();
+    expect(() =>
+      Reflect.apply(controller.checkAndReserve, controller, [
+        {
+          scopeType: BudgetScope.User,
+          scopeKey: 'user-123',
+          estimatedCost: 1,
+          modelId: 'model',
+          tools: [],
+        },
+      ]),
+    ).toThrow('requestId');
+    expect(() => new BudgetController({ spendTracker, reservationTtlMs: 0 })).toThrow(
+      'reservationTtlMs',
+    );
+    expect(() => new BudgetController({ spendTracker, reservationTtlMs: 300_001 })).toThrow(
+      'reservationTtlMs',
+    );
+
+    const ttlStore = new SpendStore();
+    const ttlController = new BudgetController({ spendTracker: ttlStore, reservationTtlMs: 1000 });
+    ttlController.defineBudget({
+      scopeType: BudgetScope.User,
+      scopeKey: 'user-123',
+      limit: 10,
+      policy: { softCap: 0.8, hardCap: 1 },
+    });
+    const reserve = vi.spyOn(ttlStore, 'reserve');
+    ttlController.checkAndReserve({
+      scopeType: BudgetScope.User,
+      scopeKey: 'user-123',
+      requestId: 'ttl-request',
+      estimatedCost: 1,
+      modelId: 'model',
+      tools: [],
+    });
+    const expiresAt = reserve.mock.calls[0]?.[0].expiresAt;
+    if (!expiresAt) throw new Error('Expected reservation expiration');
+    expect(expiresAt.getTime() - Date.now()).toBeGreaterThan(0);
+    expect(expiresAt.getTime() - Date.now()).toBeLessThanOrEqual(1000);
+  });
+
+  it('keeps wildcard reservations in their actual scopes', () => {
+    controller.defineBudget({
+      scopeType: BudgetScope.User,
+      scopeKey: '*',
+      limit: 10,
+      policy: { softCap: 0.8, hardCap: 1 },
+    });
+    for (const [requestId, scopeKey, estimatedCost] of [
+      ['wildcard-a', 'user-a', 4],
+      ['wildcard-b', 'user-b', 6],
+    ] as const) {
+      expect(
+        controller.checkAndReserve({
+          scopeType: BudgetScope.User,
+          scopeKey,
+          requestId,
+          estimatedCost,
+          modelId: 'model',
+          tools: [],
+        }).allowed,
+      ).toBe(true);
+    }
+
+    expect(spendTracker.getReservedSpend(BudgetScope.User, 'user-a')).toBe(4);
+    expect(spendTracker.getReservedSpend(BudgetScope.User, 'user-b')).toBe(6);
+    expect(
+      controller.check({
+        scopeType: BudgetScope.User,
+        scopeKey: 'user-a',
+        estimatedCost: 7,
+        modelId: 'model',
+        tools: [],
+      }).allowed,
+    ).toBe(false);
+    expect(
+      controller.check({
+        scopeType: BudgetScope.User,
+        scopeKey: 'user-b',
+        estimatedCost: 3.9,
+        modelId: 'model',
+        tools: [],
+      }).allowed,
+    ).toBe(true);
+  });
+
+  it('supports async admission, settlement, legacy fallback, state, and reset', async () => {
+    const asyncStore = new AsyncMemorySpendStore();
+    const asyncController = new BudgetController({ spendTracker: asyncStore });
+    asyncController.defineBudget({
+      scopeType: BudgetScope.User,
+      scopeKey: 'user-123',
+      limit: 10,
+      policy: { softCap: 0.8, hardCap: 1 },
+    });
+
+    const admission = await asyncController.checkAndReserveAsync({
+      scopeType: BudgetScope.User,
+      scopeKey: 'user-123',
+      requestId: 'async-reservation',
+      estimatedCost: 2,
+      modelId: 'model',
+      tools: [],
+    });
+    expect(admission.reservationId).toBe('async-reservation');
+    expect(
+      (
+        await asyncController.checkAsync({
+          scopeType: BudgetScope.User,
+          scopeKey: 'user-123',
+          estimatedCost: 1,
+          modelId: 'model',
+          tools: [],
+        })
+      ).remaining,
+    ).toBe(7);
+
+    const entry = spendEntry(1.25, {
+      requestId: 'async-reservation',
+      reservationId: 'async-reservation',
+    });
+    await asyncController.settleReservationAsync('async-reservation', entry);
+    await asyncController.settleReservationAsync('async-reservation', entry);
+    await asyncController.settleReservationAsync(
+      'async-legacy',
+      spendEntry(0.75, { requestId: 'async-legacy' }),
+    );
+    expect((await asyncController.getStateAsync(BudgetScope.User, 'user-123'))?.spent).toBe(2);
+    expect(await asyncStore.getReservedSpend(BudgetScope.User, 'user-123')).toBe(0);
+    expect(asyncStore.inner.size).toBe(2);
+
+    await asyncController.resetAsync(BudgetScope.User, 'user-123');
+    expect((await asyncController.getStateAsync(BudgetScope.User, 'user-123'))?.spent).toBe(0);
+  });
+
+  it('recordAsync settles reservation entries exactly once', async () => {
+    const asyncStore = new AsyncMemorySpendStore();
+    const asyncController = new BudgetController({ spendTracker: asyncStore });
+    asyncController.defineBudget({
+      scopeType: BudgetScope.User,
+      scopeKey: 'user-123',
+      limit: 10,
+      policy: { softCap: 0.8, hardCap: 1 },
+    });
+    await asyncController.checkAndReserveAsync({
+      scopeType: BudgetScope.User,
+      scopeKey: 'user-123',
+      requestId: 'async-record',
+      estimatedCost: 2,
+      modelId: 'model',
+      tools: [],
+    });
+    const entry = spendEntry(1.5, {
+      requestId: 'async-record',
+      reservationId: 'async-record',
+    });
+    await asyncController.recordAsync(entry);
+    await asyncController.recordAsync(entry);
+
+    expect((await asyncController.getStateAsync(BudgetScope.User, 'user-123'))?.spent).toBe(1.5);
+    expect(asyncStore.inner.size).toBe(1);
+  });
+
+  it('prevents concurrent async admissions from both overspending', async () => {
+    const asyncStore = new AsyncMemorySpendStore();
+    const asyncController = new BudgetController({ spendTracker: asyncStore });
+    asyncController.defineBudget({
+      scopeType: BudgetScope.User,
+      scopeKey: 'user-123',
+      limit: 10,
+      policy: { softCap: 0.8, hardCap: 1 },
+    });
+
+    const results = await Promise.all(
+      ['concurrent-a', 'concurrent-b'].map((requestId) =>
+        asyncController.checkAndReserveAsync({
+          scopeType: BudgetScope.User,
+          scopeKey: 'user-123',
+          requestId,
+          estimatedCost: 6,
+          modelId: 'model',
+          tools: [],
+        }),
+      ),
+    );
+    expect(results.filter((result) => result.allowed)).toHaveLength(0);
+    expect(await asyncStore.getSpend(BudgetScope.User, 'user-123')).toBe(0);
+    expect(await asyncStore.getReservedSpend(BudgetScope.User, 'user-123')).toBe(0);
+  });
+
+  it('releases async reservations after authorization read failures', async () => {
+    class AsyncFailingReadSpendStore extends AsyncMemorySpendStore {
+      private reads = 0;
+
+      override getReservedSpend(scopeType: BudgetScope, scopeKey: string): Promise<number> {
+        this.reads += 1;
+        if (this.reads === 2) return Promise.reject(new Error('async read failed'));
+        return super.getReservedSpend(scopeType, scopeKey);
+      }
+    }
+
+    const asyncStore = new AsyncFailingReadSpendStore();
+    const asyncController = new BudgetController({ spendTracker: asyncStore });
+    asyncController.defineBudget({
+      scopeType: BudgetScope.User,
+      scopeKey: 'user-123',
+      limit: 10,
+      policy: { softCap: 0.8, hardCap: 1 },
+    });
+    await expect(
+      asyncController.checkAndReserveAsync({
+        scopeType: BudgetScope.User,
+        scopeKey: 'user-123',
+        requestId: 'async-failed-read',
+        estimatedCost: 2,
+        modelId: 'model',
+        tools: [],
+      }),
+    ).rejects.toThrow('async read failed');
+    expect(await asyncStore.getReservedSpend(BudgetScope.User, 'user-123')).toBe(0);
+  });
+
+  it('directs callers to the matching sync or async store APIs', async () => {
+    const asyncController = new BudgetController({ spendTracker: new AsyncMemorySpendStore() });
+    expect(() =>
+      asyncController.check({
+        scopeType: BudgetScope.User,
+        scopeKey: 'user-123',
+        estimatedCost: 1,
+        modelId: 'model',
+        tools: [],
+      }),
+    ).toThrow('checkAsync');
+    expect(() => asyncController.record(spendEntry(1))).toThrow('recordAsync');
+    expect(() => asyncController.getState(BudgetScope.User, 'user-123')).toThrow('getStateAsync');
+    expect(() => asyncController.reset(BudgetScope.User, 'user-123')).toThrow('resetAsync');
+    expect(() => asyncController.listAll()).toThrow('listAllAsync');
+    await expect(
+      controller.checkAsync({
+        scopeType: BudgetScope.User,
+        scopeKey: 'user-123',
+        estimatedCost: 1,
+        modelId: 'model',
+        tools: [],
+      }),
+    ).rejects.toThrow('use check with SpendStore');
   });
 
   it('listAll returns all budgets', () => {

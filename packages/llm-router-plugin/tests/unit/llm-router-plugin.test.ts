@@ -1,7 +1,7 @@
 import { BudgetController } from '@reaatech/agent-budget-engine';
 import { SpendStore } from '@reaatech/agent-budget-spend-tracker';
 import { BudgetScope } from '@reaatech/agent-budget-types';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BudgetAwareStrategy } from '../../src/index.js';
 
 describe('BudgetAwareStrategy', () => {
@@ -67,7 +67,7 @@ describe('BudgetAwareStrategy', () => {
       scopeKey: 'user-123',
       models: [{ id: 'm', estimatedCost: 1 }],
     });
-    expect(result.blocked).toBe(true);
+    expect(result).toMatchObject({ blocked: true, models: [] });
   });
 
   it('allows all models if no estimated cost', () => {
@@ -78,7 +78,7 @@ describe('BudgetAwareStrategy', () => {
     expect(result.models).toHaveLength(2);
   });
 
-  it('falls back to all models when none fit budget', () => {
+  it('blocks instead of restoring models when none fit budget', () => {
     controller.record({
       requestId: 'r1',
       scopeType: BudgetScope.User,
@@ -92,12 +92,21 @@ describe('BudgetAwareStrategy', () => {
     });
     const result = strategy.select({
       scopeKey: 'user-123',
-      models: [{ id: 'a', estimatedCost: 5 }],
+      models: [
+        { id: 'a', estimatedCost: 5 },
+        { id: 'b', estimatedCost: 2 },
+      ],
     });
-    expect(result.models).toHaveLength(1);
+    expect(result).toMatchObject({ blocked: true, models: [] });
   });
 
   it('uses BudgetScope type for scopeType', () => {
+    controller.defineBudget({
+      scopeType: BudgetScope.Org,
+      scopeKey: 'org-1',
+      limit: 10,
+      policy: { softCap: 0.8, hardCap: 1.0, autoDowngrade: [], disableTools: [] },
+    });
     const result = strategy.select({
       scopeType: BudgetScope.Org,
       scopeKey: 'org-1',
@@ -106,18 +115,70 @@ describe('BudgetAwareStrategy', () => {
     expect(result.blocked).toBe(false);
   });
 
-  it('falls back to default scope type when invalid scopeType given', () => {
-    controller.defineBudget({
-      scopeType: BudgetScope.User,
-      scopeKey: 'default',
-      limit: 10,
-      policy: { softCap: 0.8, hardCap: 1.0, autoDowngrade: [], disableTools: [] },
-    });
+  it('blocks an invalid scopeType instead of using the default scope', () => {
+    const check = vi.spyOn(controller, 'check');
     const result = strategy.select({
-      scopeType: 'invalid' as BudgetScope,
-      scopeKey: 'default',
+      scopeType: 'invalid',
+      scopeKey: 'user-123',
       models: [{ id: 'a' }],
     });
-    expect(result.blocked).toBe(false);
+    expect(result).toMatchObject({ blocked: true, models: [] });
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it.each(['', '   '])('blocks invalid scopeKey %j', (scopeKey) => {
+    const result = strategy.select({ scopeKey, models: [{ id: 'a' }] });
+    expect(result).toMatchObject({ blocked: true, models: [] });
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, -1])(
+    'blocks invalid estimatedCost %s',
+    (estimatedCost) => {
+      const check = vi.spyOn(controller, 'check');
+      const result = strategy.select({
+        scopeKey: 'user-123',
+        models: [{ id: 'a', estimatedCost }],
+      });
+      expect(result).toMatchObject({ blocked: true, models: [] });
+      expect(check).not.toHaveBeenCalled();
+    },
+  );
+
+  it('blocks non-numeric model costs from untyped callers', () => {
+    const result = strategy.select({
+      scopeKey: 'user-123',
+      models: [{ id: 'a', estimatedCost: '0.01' as never }],
+    });
+    expect(result).toMatchObject({ blocked: true, models: [] });
+  });
+
+  it('fails closed when the budget check throws', () => {
+    vi.spyOn(controller, 'check').mockImplementation(() => {
+      throw new Error('store unavailable');
+    });
+    const result = strategy.select({
+      scopeKey: 'user-123',
+      models: [{ id: 'a', estimatedCost: 1 }],
+    });
+    expect(result).toMatchObject({ blocked: true, models: [] });
+  });
+
+  it('fails closed when the budget check returns an invalid remaining amount', () => {
+    vi.spyOn(controller, 'check').mockReturnValue({
+      allowed: true,
+      remaining: Number.NaN,
+    } as never);
+    const result = strategy.select({
+      scopeKey: 'user-123',
+      models: [{ id: 'a', estimatedCost: 1 }],
+    });
+    expect(result).toMatchObject({ blocked: true, models: [] });
+  });
+
+  it('blocks an empty model list', () => {
+    expect(strategy.select({ scopeKey: 'user-123', models: [] })).toMatchObject({
+      blocked: true,
+      models: [],
+    });
   });
 });

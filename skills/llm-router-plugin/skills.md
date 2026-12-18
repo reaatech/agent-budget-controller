@@ -139,6 +139,7 @@ agent invoke llm-router-plugin:add-yaml-config
 **Creates:**
 
 - Config schema for budget-aware strategy:
+
   ```yaml
   strategies:
     - name: budget-aware

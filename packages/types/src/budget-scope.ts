@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { identifierSchema } from './validation.js';
 
 export enum BudgetScope {
   Task = 'task',
@@ -16,7 +17,7 @@ export interface ScopeIdentifier {
 
 export const ScopeIdentifierSchema = z.object({
   scopeType: BudgetScopeSchema,
-  scopeKey: z.string().min(1),
+  scopeKey: identifierSchema,
 });
 
 export type ScopeResolver<TContext = unknown> = (context: TContext) => ScopeIdentifier | null;

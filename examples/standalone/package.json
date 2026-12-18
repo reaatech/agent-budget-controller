@@ -9,12 +9,12 @@
     "start": "tsx basic-usage.ts"
   },
   "dependencies": {
-    "@reaatech/agent-budget-types": "workspace:*",
     "@reaatech/agent-budget-engine": "workspace:*",
+    "@reaatech/agent-budget-middleware": "workspace:*",
     "@reaatech/agent-budget-spend-tracker": "workspace:*",
-    "@reaatech/agent-budget-middleware": "workspace:*"
+    "@reaatech/agent-budget-types": "workspace:*"
   },
   "devDependencies": {
-    "tsx": "^4.19.0"
+    "tsx": "^4.23.16"
   }
 }

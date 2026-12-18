@@ -22,6 +22,20 @@ describe('parseScope', () => {
   it('throws on invalid scope type', () => {
     expect(() => parseScope('invalid:key')).toThrow('Invalid scope type');
   });
+
+  it('throws on an empty or oversized scope key', () => {
+    expect(() => parseScope('user:')).toThrow('Invalid scope');
+    expect(() => parseScope(`user:${'x'.repeat(257)}`)).toThrow('Invalid scope');
+  });
+
+  it('does not echo invalid scope input in errors', () => {
+    expect(() => parseScope('secret-scope-input')).toThrowError(
+      expect.not.stringContaining('secret-scope-input'),
+    );
+    expect(() => parseScope('invalid:secret-key')).toThrowError(
+      expect.not.stringContaining('secret-key'),
+    );
+  });
 });
 
 describe('formatBudgetState', () => {

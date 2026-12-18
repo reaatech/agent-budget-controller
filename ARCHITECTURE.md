@@ -46,13 +46,14 @@ Core domain types and Zod schemas. No external dependencies beyond Zod.
 
 ### `@reaatech/agent-budget-pricing`
 
-Pricing table management. Loads default pricing tables for major providers and supports file-based overrides.
+Pricing table management for major providers, with programmatic table replacement through the pricing engine.
 
 **Key classes:**
 
-- `PricingEngine` — `lookup(modelId, provider)` → `{ inputPricePerMillion, outputPricePerMillion }`
+- `PricingEngine` — resolves provider/model prices, computes validated costs, and maintains a private TTL cache (one hour by default)
 - `ModelNormalizer` — maps provider-specific model names to canonical forms
-- `PricingCache` — LRU cache (default TTL: 1 hour) for price lookups
+
+Loading a table replaces that provider's prices and clears cached lookups. Prices, token counts, cache-token counts, and estimate ratios are validated as finite, non-negative values; cache-token counts must also fit within the input-token total. There is no file-based override loader or LRU eviction policy.
 
 **Pricing tables included:**
 
@@ -63,43 +64,19 @@ Pricing table management. Loads default pricing tables for major providers and s
 
 ### `@reaatech/agent-budget-spend-tracker`
 
-Real-time spend tracking with sub-millisecond lookups. Uses in-memory storage with sliding windows.
+Spend accounting separates durable lifetime totals from bounded detail history and active reservations.
 
-**Key classes:**
+**Store implementations:**
 
-- `SpendStore` — append-only store with configurable max entries (default 500K), circular buffer with multi-index structure (by scope key, by time bucket, by model)
+- `SpendStore` — synchronous, single-process storage with O(1) settled-total lookup, bounded detail retention, time/model indexes, rate and spike queries, and active reservations
+- `RedisSpendStore` — asynchronous shared storage using Lua scripts for atomic mutations, persistent scope totals, request identity records, and expiring reservation keys
+- `PostgresSpendStore` — asynchronous shared storage using transactions, unique constraints, row locks, persistent scope totals, and database-time reservation expiry
 
-**Key methods:**
+The in-memory store retains 500,000 detail entries by default. Evicting an old detail removes it from rate, range, model, and anomaly queries but does not subtract its cost from the scope's lifetime total. Only an explicit reset lowers settled totals.
 
-```typescript
-// Record a spend entry
-tracker.record(entry: SpendEntry): void
+The durable backends expose the same asynchronous accounting contract. Redis and PostgreSQL make record, reserve, release, settle, and reset operations atomic across store instances. Request settlement is idempotent, and request/reservation identity records prevent identifier reuse. Redis durability requires an appropriately configured persistent Redis deployment; PostgreSQL durability follows the database's transaction and deployment configuration. Optional `ioredis` and `pg` peers are loaded only by their respective entry points.
 
-// Get current spend for a scope (O(1))
-tracker.getSpend(scopeType, scopeKey): number
-
-// Get spend rate (USD/minute)
-tracker.getRate(scopeType, scopeKey): number
-
-// Project total spend based on current rate
-tracker.projectTotal(scopeType, scopeKey, windowHours: number): number
-
-// Detect spend anomalies
-tracker.detectSpikes(scopeType, scopeKey, threshold?: number): SpikeAlert[]
-```
-
-**Data structure:**
-
-```
-SpendStore
-├── entries[]           // circular buffer of SpendEntry
-├── byScope             // Map<scopeType:scopeKey, SpendAccumulator>
-│   └── SpendAccumulator
-│       ├── total       // running total (O(1) lookup)
-│       └── entryIds[]  // indices into entries[]
-├── byTimeBucket        // Map<minute-bucket, Set<entryId>>
-└── byModel             // Map<modelId, Set<entryId>>
-```
+All stores validate identifiers, finite non-negative costs and estimates, non-negative integer token counts, valid dates, and reset scope arguments before mutation. Backend-returned totals are validated again by the controller before admission decisions.
 
 ### `@reaatech/agent-budget-engine`
 
@@ -111,6 +88,14 @@ The core enforcement engine. Evaluates budgets, applies policies, and emits enfo
 - `PolicyEvaluator` — evaluates a scope against its policy
 - `DowngradeEngine` — selects downgrade targets
 - `ToolFilter` — determines which tools to disable
+
+**Admission model:**
+
+- Exact scope budgets take precedence over wildcard budgets. A missing budget produces a hard stop by default; allowing unbudgeted work requires an explicit controller option.
+- Admission evaluates settled spend plus active reserved spend plus the incoming estimate. A reservation holds estimated capacity for in-flight work and expires after a bounded TTL (60 seconds by default, at most five minutes).
+- Settlement replaces reserved capacity with actual spend; cancellation releases the hold. Expiry removes the hold without erasing actual usage reported later. Request and reservation identity history prevents reuse.
+- Synchronous operations use the in-memory store. Redis and PostgreSQL use asynchronous controller operations so backend failures propagate to the integration, which must deny the request when enforcement cannot complete.
+- Budget definitions and event/controller state are process-local. Shared stores persist accounting, not policy configuration; applications initialize each controller with the intended policies.
 
 **State machine per scope:**
 
@@ -126,7 +111,7 @@ The core enforcement engine. Evaluates budgets, applies policies, and emits enfo
              │      └────┬─────┘       │
              │           │             │
              │   auto-downgrade        │  budget reset
-             │   triggered             │  (new day / manual)
+             │   triggered             │  (explicit / manual)
              │           │             │
              │      ┌────▼──────┐      │
              │      │  degraded │──────┘
@@ -203,6 +188,8 @@ controller.on('hard-stop', (event) => {
 });
 ```
 
+A controller reset targets one scope: it clears settled spend and active reservations for that scope, restores its state to `active`, and emits reset/state events when applicable. The in-memory store also removes the scope's retained detail history. Reset preserves the budget definition and other scopes. The stores support a store-wide reset for operational maintenance. Neither form clears request or reservation identity history, so a new operation after reset needs fresh identifiers. Automatic time-based reset scheduling is not built in.
+
 ### `@reaatech/agent-budget-middleware`
 
 HTTP middleware and SDK wrapper for integrating budget enforcement into agent applications.
@@ -234,21 +221,9 @@ interceptor.afterStep({
 
 **HTTP middleware utility (`createBudgetMiddleware`):**
 
-```typescript
-import { createBudgetMiddleware } from '@reaatech/agent-budget-middleware';
+The application supplies a required trusted scope resolver. The resolver receives the request adapter and returns a scope derived from authenticated server-side identity, such as a verified user, session, organization, or task. The middleware validates the resolved scope once and reuses it for the request's before/after steps.
 
-const budgetMiddleware = createBudgetMiddleware({ controller });
-
-const mw = budgetMiddleware({
-  headers: {
-    'x-budget-scope-type': 'user',
-    'x-budget-scope-key': 'user-123',
-  },
-});
-
-const ctx = mw.beforeStep({ modelId: 'claude-opus-4-1', tools: [], estimatedCost: 0.05 });
-mw.afterStep({ actualCost: 0.05, inputTokens: 1000, outputTokens: 500, requestId: 'req-1' });
-```
+A missing resolver, resolver failure, missing scope, or invalid scope is rejected. Request headers named `x-budget-scope-type`, `x-budget-scope-key`, `x-user-id`, or similar are caller-controlled input and must never be used as budget identity directly. Authenticate the request first, then map the authenticated principal to a scope.
 
 Full Express/Fastify middleware with response header injection is planned for a future release.
 
@@ -276,7 +251,7 @@ listener.onSpanEnd({
 });
 ```
 
-Uses `@opentelemetry/api` as an optional peer dependency for OTel attribute conventions.
+Uses `@opentelemetry/api` as an optional peer dependency for OTel attribute conventions. Scope attributes or a custom scope extractor must originate from trusted instrumentation; do not ingest caller-supplied telemetry as identity. Invalid scopes, costs, token counts, timestamps, and other malformed values are discarded rather than recorded.
 
 ### `@reaatech/agent-budget-llm-router-plugin`
 
@@ -301,15 +276,16 @@ const result = strategy.select({
 
 **How it works:**
 
-1. Before routing, queries budget controller for remaining budget
+1. Before routing, queries the budget controller for remaining budget
 2. Filters available models to those whose estimated cost fits within remaining budget
-3. If no models fit, returns `hard-stop` decision
-4. If current model is above soft cap, applies downgrade rules
-5. Passes filtered model list to next strategy in priority chain
+3. Blocks routing if no models fit
+4. Passes the filtered model list to the next strategy in the priority chain
+
+Invalid scopes or model estimates, missing budgets, controller failures, and an empty affordable model set all produce a blocked routing result. The host application must supply a trusted scope key; a caller-selected header is not a trusted source.
 
 **Integration with fallback chains:**
 
-The plugin hooks into llm-router's fallback chain execution. When a budget threshold is crossed mid-chain, it truncates the chain to only include models within the downgraded tier.
+Automatic downgrade and fallback-chain truncation are planned integration work; the current strategy filters the supplied model list.
 
 ### `@reaatech/agent-budget-cli`
 
@@ -342,38 +318,14 @@ agent-budget simulate --scope user:user-123 --model claude-opus-4-1 --input-toke
 
 ### Request Flow
 
-```
-1. Agent receives request
-2. Pre-request hook fires
-   ├─ Extract scope (task/user/session/org)
-   ├─ Estimate cost (tokens × model price) — best effort
-   ├─ BudgetController.check(scope, estimatedCost)
-   │  ├─ Look up BudgetState for scope
-   │  ├─ Evaluate policy thresholds
-   │  ├─ Determine enforcement action
-   │  └─ Return BudgetCheckResult
-   └─ Apply enforcement:
-      ├─ allow → proceed
-      ├─ warn → proceed + emit warning
-      ├─ degrade → swap model, proceed
-      ├─ disable-tools → filter tools, proceed
-      └─ hard-stop → reject request
-
-   Note: Pre-request checks are advisory. If estimatedCost is unknown
-   (zero), the check cannot block on spend alone. Model downgrade and
-   tool filtering still apply based on current state.
-
-3. LLM request executes (possibly with downgraded model / filtered tools)
-
-4. Post-request hook fires
-   ├─ Calculate actual cost (actual tokens × model price)
-   ├─ BudgetController.record(scope, actualCost)
-   ├─ SpendTracker.record(SpendEntry)
-   └─ Check for threshold breaches → emit events
-
-   Note: Hard cap enforcement takes effect on the *subsequent* request
-   after record() pushes spend over the hard cap.
-```
+1. **Authenticate and resolve scope.** The host application derives task, user, session, or organization identity from trusted server-side context. Request scope headers are never authoritative. Invalid or unresolved identity is rejected.
+2. **Validate and estimate.** Validate the model, tools, scope, identifiers, and finite non-negative estimate. Estimate provider cost from expected token usage when possible. An unknown estimate is represented as zero, so it cannot by itself prove that a request fits.
+3. **Resolve policy.** Select the exact scope budget or an applicable wildcard. If none exists, deny by default. An explicit operator option is required to permit unbudgeted work.
+4. **Evaluate admission.** Project settled lifetime spend + unexpired reservations + the incoming estimate. Apply warning, downgrade, tool-filtering, or hard-stop policy. Invalid or non-finite store totals and backend failures prevent an allow decision.
+5. **Reserve capacity for in-flight work.** For reservation-based admission, an allowed estimate creates a hold with a bounded TTL. Active holds constrain competing requests. Abandoned holds expire; canceled work releases them. Reservation API details remain intentionally high-level while that work evolves.
+6. **Execute the provider call.** Use any downgraded model and filtered tools returned by enforcement. A rejected request does not reach the provider.
+7. **Record actual usage.** Settle the reservation with finite, validated actual cost and token usage, or record unreserved actual spend directly. Settlement is idempotent by request identity and removes the active hold. If the hold expired before completion, the controller still records the actual spend so late completions cannot hide cost.
+8. **Update enforcement state.** Refresh settled totals and remaining budget, transition scope state, and emit threshold, hard-stop, and state-change events. Detail eviction never reduces lifetime totals; only an explicit reset does.
 
 ### OTel Integration Flow
 
@@ -414,7 +366,7 @@ budget-aware strategy (priority 1)
       │
       ├─ Filter models by budget
       │
-      ├─ Apply downgrade rules
+      ├─ Block invalid/unbudgeted requests
       │
       └─ Pass filtered models to next strategy
               │
@@ -456,46 +408,25 @@ Configuration is done programmatically via `controller.defineBudget()` or via JS
 
 ### Scope Resolution
 
-Scopes are resolved via configurable extractors:
+Scopes are resolved by application-owned trusted resolvers. A resolver should map an authenticated principal or server-created execution context to the appropriate task, user, session, or organization scope. It must not copy a scope type or key directly from request headers, query parameters, or other caller-controlled fields.
 
-```typescript
-// Express middleware
-const scopeResolver = (req, res) => {
-  // Return first matching scope
-  if (req.headers['x-task-id']) {
-    return { scopeType: 'task', scopeKey: req.headers['x-task-id'] };
-  }
-  if (req.headers['x-user-id']) {
-    return { scopeType: 'user', scopeKey: req.headers['x-user-id'] };
-  }
-  if (req.headers['x-session-id']) {
-    return { scopeType: 'session', scopeKey: req.headers['x-session-id'] };
-  }
-  return { scopeType: 'org', scopeKey: 'default' };
-};
-```
+The middleware requires this resolver and validates its result. Resolution failure, an absent result, or an invalid scope is rejected before admission. The LLM Router host must likewise supply trusted scope identity, and OpenTelemetry scope attributes are accepted only from trusted instrumentation. These controls prevent a caller from selecting a different tenant's budget or escaping enforcement by changing its claimed scope.
 
 ## Deployment Modes
 
 ### In-Process (Single Node.js Process)
 
-All components run within a single Node.js process. The default `SpendStore` is
-in-memory with a circular buffer. This is the simplest and highest-performance
-deployment — budget checks are sub-millisecond with zero network overhead.
+The default `SpendStore` is synchronous and process-local, with no network overhead or database dependency. It retains bounded details for historical queries while keeping independent lifetime totals. Restarting the process loses totals, details, reservations, and identity history.
 
 ### Multi-Process / Containerized
 
-**Limitation:** The default in-memory `SpendStore` does not share state across
-processes. If you run multiple Node.js workers or containers, each instance
-maintains its own spend view. A request hitting worker A will not see spend
-recorded by worker B.
+Use `RedisSpendStore` or `PostgresSpendStore` when workers must share spend and reservation accounting. These stores implement asynchronous controller paths and atomic backend mutations:
 
-**Mitigation:** For distributed deployments, an external state backend (e.g.,
-Redis) is required. This is planned for a future v2 release. Until then,
-distributed deployments should either:
+- Redis uses Lua scripts, backend time, and expiring active-reservation keys.
+- PostgreSQL lazily creates its schema, then uses transactions, unique constraints, row locks, and `now()` expiry checks.
+- Both maintain settled scope totals independently of active holds and retain request identity records for idempotent settlement and replay protection.
 
-- Pin all requests for a given scope to the same worker (sticky sessions), or
-- Accept that budget enforcement is eventually consistent across workers.
+Provision backend persistence and high availability according to the required recovery objectives. Secure database URLs and credentials as secrets, restrict network access, and encrypt traffic. Each application instance must still load the same budget definitions; the durable stores do not distribute policy configuration. Treat connection, timeout, and query failures as enforcement failures and deny affected provider calls.
 
 ## Observability
 
@@ -520,17 +451,36 @@ OpenTelemetry metrics emission and structured logging (pino) are planned for a f
 
 ## Security
 
-1. **Budget isolation** — scopes cannot access other scopes' data
-2. **API key protection** — pricing data and budget configs never exposed in API responses
+1. **Fail-closed policy resolution** — no exact or wildcard budget means denial unless the operator explicitly enables unbudgeted work.
+2. **Trusted scope identity** — derive scope from authenticated server-side context; never trust request scope headers or untrusted telemetry identity.
+3. **Validated state transitions** — reject malformed identifiers, invalid dates, negative values, fractional token counts, `NaN`, and infinities before accounting mutations. Check computed totals for overflow and backend-returned values before admission.
+4. **Tenant separation** — key accounting by validated scope type and key, and require settlement to match the reservation's request and scope. Application authorization must still prevent one tenant from administering or reading another tenant's budgets.
+5. **Replay-resistant reservations** — unique request/reservation identities, TTL expiry, and idempotent settlement prevent duplicate settlement and abandoned holds.
+6. **Protected operational data** — budget policies, scope identifiers, usage details, and model metadata can be sensitive. Restrict access to configured Redis/PostgreSQL systems and keep credentials in a secrets manager or environment variables.
+7. **Explicit telemetry boundaries** — data stays in-process or goes only to operator-configured storage and OpenTelemetry integrations.
 
 ## Failure Modes
 
-| Failure                       | Detection                 | Recovery                                                     |
-| ----------------------------- | ------------------------- | ------------------------------------------------------------ |
-| Spend tracker memory overflow | Entry count > maxEntries  | Circular buffer eviction (oldest first)                      |
-| Budget controller crash       | Health check fails        | Restart with persisted state from spend store                |
-| Price lookup failure          | Cache miss + lookup error | Use cached price, log warning, fall back to provider default |
-| Clock skew (reset timing)     | Reset check fails         | Use UTC midnight as canonical reset time                     |
+| Failure                            | Behavior and recovery                                                                                                                                                                            |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Detail capacity reached            | Evict the oldest retained detail; preserve lifetime settled totals. Historical rate/range/model/spike queries lose access to the evicted detail.                                                 |
+| Reservation abandoned              | TTL expiry releases its estimated capacity. A later completion is still recorded as actual spend by the controller.                                                                              |
+| Duplicate or mismatched settlement | Preserve idempotent retries for the same settled request; reject request, reservation, or scope mismatches without adding spend again.                                                           |
+| Budget controller restart          | Reinitialize budget definitions. Redis/PostgreSQL retain accounting according to backend configuration; process-local state and in-memory accounting are lost.                                   |
+| Redis/PostgreSQL unavailable       | Propagate the asynchronous store error and deny the provider call at the integration boundary until enforcement is available.                                                                    |
+| Price missing or invalid           | Reject the lookup/estimate with a validation or not-found error; do not invent a fallback price. A valid unexpired cached lookup can be used until its TTL expires.                              |
+| Scoped reset                       | Clear the target's settled spend, reservations, and enforcement state; also clear its in-memory detail history. Preserve its definition, other scopes, and request/reservation identity records. |
+| Store-wide reset                   | Clear all spend and active reservations, plus all in-memory detail history, while retaining request/reservation identity records. Use as an explicit administrative operation.                   |
+
+## Verification and Release Architecture
+
+The project requires Node.js 22.18.0 or newer and currently uses pnpm 12.29.0. CI builds and typechecks the workspace, runs Biome lint/format checks, and tests Node.js 22.18.0, 24, and 26. Redis 8 and PostgreSQL 15 services exercise the durable stores in both test and coverage jobs. Every package enforces 90% statement coverage through Vitest.
+
+Security and supply-chain gates include a low-severity pnpm audit threshold, Trivy filesystem scanning for all severities, CodeQL for JavaScript/TypeScript and GitHub Actions, frozen-lockfile installs, and Changesets validation. The aggregate CI job requires every gate to succeed.
+
+Releases use Changesets rather than manual package-version edits. The release workflow invokes the full CI workflow before creating a version pull request or publishing changed public packages. Publication builds all packages on GitHub-hosted Actions; pnpm authenticates to npm with native OIDC and emits provenance attestations without a long-lived registry token.
+
+Trusted publishing is configured per package for repository `reaatech/agent-budget-controller`, workflow `release.yml`, and a blank GitHub environment. Maintainers grant direct publish permission with `npm trust github <package> --repo reaatech/agent-budget-controller --file release.yml --allow-publish`, omitting `--env`. See `RELEASING.md` for the operational procedure.
 
 ## Integration Examples
 
@@ -590,8 +540,7 @@ strategies:
   - name: budget-aware
     priority: 1
     config:
-      default_scope_type: 'user'
-      scope_header: 'x-user-id'
+      default_scope_type: "user"
 ```
 
 ```typescript
