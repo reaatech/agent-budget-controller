@@ -114,7 +114,7 @@ CI requires all of the following to succeed:
 - `pnpm audit --audit-level low`
 - Trivy filesystem scanning for unknown, low, medium, high, and critical findings
 - CodeQL analysis for JavaScript/TypeScript and GitHub Actions
-- `pnpm changeset status --since=origin/main`
+- `pnpm changeset status --since=origin/main` (except generated `changeset-release/main` version PRs, where changesets are already consumed)
 
 The aggregate `All checks passed` job fails if any required job does not succeed.
 

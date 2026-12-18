@@ -21,6 +21,8 @@ The release workflow runs on pushes to `main` and through manual **Run workflow*
 
 `pnpm version-packages` disables Changesets' automatic formatter and formats generated changelogs with Biome's `biome` binary. This avoids `@changesets/format` incorrectly asking pnpm to execute the `@biomejs/biome` package name as a binary.
 
+The changeset-status step is skipped on the generated `changeset-release/main` PR because versioning intentionally consumes its changesets. Every other CI and release gate still applies.
+
 When unreleased changesets are present, the action creates or updates the `chore(release): version packages` pull request. Review and merge that pull request to apply version and changelog updates. On a later release run with versions ready to publish, `pnpm release` builds the workspace and publishes the changed public packages.
 
 Publication runs on a GitHub-hosted runner with `id-token: write`. pnpm uses its native OpenID Connect (OIDC) support to authenticate with npm through each package's trusted publisher relationship; the workflow does not install the npm CLI or use a long-lived npm access token. `PNPM_CONFIG_PROVENANCE=true` enables npm provenance attestations for published packages.
