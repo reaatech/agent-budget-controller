@@ -487,7 +487,9 @@ CI uses Node.js 22.18.0 and pnpm 12.29.0 for build, typecheck, lint, coverage, a
 
 Required checks also include `pnpm audit --audit-level low`, Trivy filesystem scanning across all severities, CodeQL for JavaScript/TypeScript and GitHub Actions, and Changesets status validation. The aggregate `All checks passed` job fails when any required job is unsuccessful.
 
-User-facing package changes include a Changeset. The release workflow reruns the complete CI workflow before Changesets creates a release pull request or publishes changed public packages. Publication verifies GitHub and npm authentication, builds the workspace, and includes npm provenance attestations. See [RELEASING.md] for the release process.
+User-facing package changes include a Changeset. The release workflow reruns the complete CI workflow before Changesets creates a release pull request or publishes changed public packages. Publication runs on GitHub-hosted Actions, where pnpm uses native OIDC trusted publishing and emits npm provenance attestations without a long-lived registry token.
+
+Each package's npm trusted publisher must name repository `reaatech/agent-budget-controller`, workflow `release.yml`, and a blank GitHub environment. A maintainer grants direct publish permission per package with `npm trust github <package> --repo reaatech/agent-budget-controller --file release.yml --allow-publish`, omitting `--env` to keep the environment blank. See [RELEASING.md] for setup and the release process.
 
 ---
 

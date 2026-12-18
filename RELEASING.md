@@ -15,21 +15,30 @@ pnpm changeset status --since=origin/main
 The release workflow runs on pushes to `main` and through manual **Run workflow** dispatches. For either trigger it:
 
 1. Calls the CI workflow and requires build, typecheck, lint, tests on Node.js 22.18.0/24/26, coverage, dependency and filesystem scans, CodeQL, and changeset validation to pass.
-2. Installs with pnpm 12.29.0 and a frozen lockfile.
-3. Verifies GitHub authentication with `gh auth status` and npm authentication with `npm whoami`.
-4. Runs `changesets/action@v2`.
+2. Installs with pnpm 12.29.0 and a frozen lockfile, then prints the active pnpm version.
+3. Verifies GitHub authentication with `gh auth status`.
+4. Runs `changesets/action@v2` with the built-in GitHub token passed through its `github-token` input.
 
-When unreleased changesets are present, the action creates or updates the `chore(release): version packages` pull request. Review and merge that pull request to apply version and changelog updates. On a later release run with versions ready to publish, `pnpm release` builds the workspace and publishes the changed public packages. The workflow has `id-token: write` and sets `NPM_CONFIG_PROVENANCE=true`, so npm publishes include provenance attestations.
+When unreleased changesets are present, the action creates or updates the `chore(release): version packages` pull request. Review and merge that pull request to apply version and changelog updates. On a later release run with versions ready to publish, `pnpm release` builds the workspace and publishes the changed public packages.
+
+Publication runs on a GitHub-hosted runner with `id-token: write`. pnpm uses its native OpenID Connect (OIDC) support to authenticate with npm through each package's trusted publisher relationship; the workflow does not install the npm CLI or use a long-lived npm access token. `PNPM_CONFIG_PROVENANCE=true` enables npm provenance attestations for published packages.
 
 ## Repository prerequisites
 
-A maintainer must configure:
+A maintainer must configure trusted publishing separately for every publishable `@reaatech/agent-budget-*` package. Using an npm CLI that supports `npm trust`, run the following for each package, substituting its package name:
 
-- An `NPM_TOKEN` Actions secret whose npm account or automation token can publish every `@reaatech/agent-budget-*` package.
-- Actions permissions that allow the workflow to create release pull requests and push version commits.
-- npm trusted publishing/provenance support for the repository and workflow when required by the npm account policy.
+```bash
+npm trust github @reaatech/agent-budget-types \
+  --repo reaatech/agent-budget-controller \
+  --file release.yml \
+  --allow-publish
+```
 
-The built-in `GITHUB_TOKEN` creates release pull requests and tags. Keep npm credentials in Actions secrets and rotate them according to the npm account's security policy.
+Every package's trusted publisher must identify repository `reaatech/agent-budget-controller` and workflow `release.yml`. Leave the GitHub environment blank by omitting `--env`; `--allow-publish` grants direct publish permission. The npm account needs package write access and must satisfy npm's trusted-publishing authentication requirements.
+
+Actions permissions must also allow the workflow to create release pull requests and push version commits. The built-in GitHub token creates release pull requests and tags, while pnpm OIDC handles npm authentication.
+
+Package pack/publish dry-runs check release contents and command behavior; they do not validate npm's OIDC trusted publisher configuration. Audit each package's trust relationship before the first trusted-publishing release.
 
 ## Failed releases
 

@@ -120,7 +120,7 @@ The aggregate `All checks passed` job fails if any required job does not succeed
 
 Use `pnpm changeset` to select affected packages and semantic-version bumps. Documentation-only, test-only, and repository-tooling changes usually do not need a Changeset unless they alter a published artifact. Do not manually edit package versions or generated changelogs.
 
-The release workflow on `main` calls the complete CI workflow before running Changesets. It creates or updates the release pull request when changesets are pending and publishes changed public packages with `pnpm release` after version changes are merged. npm authentication is verified before publication, and published packages include provenance attestations. See `RELEASING.md` for maintainer procedures.
+The release workflow on `main` calls the complete CI workflow before running Changesets. It creates or updates the release pull request when changesets are pending and publishes changed public packages with `pnpm release` after version changes are merged. GitHub-hosted publication uses native pnpm OIDC and provenance attestations without npm token setup or verification. Configure each package for repository `reaatech/agent-budget-controller`, workflow `release.yml`, and a blank environment with `npm trust github <package> --repo reaatech/agent-budget-controller --file release.yml --allow-publish`, omitting `--env`. See `RELEASING.md` for maintainer procedures.
 
 ## Documentation and Security
 

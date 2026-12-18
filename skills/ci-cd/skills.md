@@ -102,26 +102,35 @@ agent invoke ci-cd:configure-coverage-reporting --provider codecov
 
 ### `ci-cd:setup-npm-publishing`
 
-Set up artifact publishing to npm.
+Set up artifact publishing to npm through `.github/workflows/release.yml`.
 
 **Parameters:**
 
-- `scope` (optional): npm scope (default: `@agent-budget-controller`)
-- `registry` (optional): npm registry URL (default: `https://registry.npmjs.org`)
+- `scope` (optional): npm scope (default: `@reaatech`)
 
 **Usage:**
 
 ```bash
-agent invoke ci-cd:setup-npm-publishing --scope '@agent-budget-controller'
+agent invoke ci-cd:setup-npm-publishing --scope '@reaatech'
 ```
 
-**Creates:**
+**Creates/Configures:**
 
-- `.github/workflows/publish.yaml`
-- Triggered on GitHub release creation
-- Publishes all packages to npm
-- Provenance attestation
-- Requires npm token in secrets
+- GitHub-hosted publication through the complete CI gate and Changesets
+- Native pnpm OIDC authentication with no npm token setup or verification
+- npm provenance attestations through `PNPM_CONFIG_PROVENANCE=true`
+- A trusted publisher for each package, naming repository `reaatech/agent-budget-controller`, workflow `release.yml`, and a blank GitHub environment
+
+A maintainer configures direct publish permission for each package with:
+
+```bash
+npm trust github @reaatech/agent-budget-types \
+  --repo reaatech/agent-budget-controller \
+  --file release.yml \
+  --allow-publish
+```
+
+Repeat with each publishable package name and omit `--env` to keep the environment blank.
 
 ---
 

@@ -478,7 +478,9 @@ The project requires Node.js 22.18.0 or newer and currently uses pnpm 12.29.0. C
 
 Security and supply-chain gates include a low-severity pnpm audit threshold, Trivy filesystem scanning for all severities, CodeQL for JavaScript/TypeScript and GitHub Actions, frozen-lockfile installs, and Changesets validation. The aggregate CI job requires every gate to succeed.
 
-Releases use Changesets rather than manual package-version edits. The release workflow invokes the full CI workflow before creating a version pull request or publishing changed public packages. Publication verifies GitHub/npm authentication, builds all packages, and emits npm provenance attestations. See `RELEASING.md` for the operational procedure.
+Releases use Changesets rather than manual package-version edits. The release workflow invokes the full CI workflow before creating a version pull request or publishing changed public packages. Publication builds all packages on GitHub-hosted Actions; pnpm authenticates to npm with native OIDC and emits provenance attestations without a long-lived registry token.
+
+Trusted publishing is configured per package for repository `reaatech/agent-budget-controller`, workflow `release.yml`, and a blank GitHub environment. Maintainers grant direct publish permission with `npm trust github <package> --repo reaatech/agent-budget-controller --file release.yml --allow-publish`, omitting `--env`. See `RELEASING.md` for the operational procedure.
 
 ## Integration Examples
 
