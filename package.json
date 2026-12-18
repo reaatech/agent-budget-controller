@@ -40,7 +40,7 @@
     "test:coverage": "turbo run test:coverage",
     "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
     "changeset": "changeset",
-    "version-packages": "changeset version",
+    "version-packages": "changeset version && biome format --write --no-errors-on-unmatched packages/*/CHANGELOG.md",
     "release": "turbo run build && changeset publish"
   },
   "devDependencies": {

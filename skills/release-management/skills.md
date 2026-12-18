@@ -44,6 +44,8 @@ Bump versions across all packages using semantic versioning.
 agent invoke release-management:bump-versions --type minor
 ```
 
+Repository versioning uses `pnpm version-packages`, which runs Changesets with automatic formatting disabled and then formats generated changelogs with Biome's `biome` binary.
+
 **Creates/Updates:**
 
 - All package.json versions (locked in sync for monorepo)
